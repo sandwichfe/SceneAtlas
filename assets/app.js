@@ -747,9 +747,12 @@ async function exportProject() {
   const data = await Store.exportAll();
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(blob);
+  a.href = url;
   a.download = (APP.meta.title || 'scene-atlas') + '.json';
   a.click();
+  // 延后释放：立刻 revoke 会让部分浏览器拿不到下载内容，整份 JSON 的 blob 就永久留在内存里
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
   toast('已导出 JSON（不含图片）', 'ok');
 }
 
