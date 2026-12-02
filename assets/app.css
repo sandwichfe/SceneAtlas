@@ -201,6 +201,22 @@ button { cursor: pointer; }
   gap: 14px;
   align-content: start;
 }
+/* 未抽场景时，这里直接当阅读区用 */
+.scene-list.plain { display: block; padding: 0; }
+.board-reader { max-width: 840px; margin: 0 auto; padding: 0 24px 72px; }
+.board-reader .br-head {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  margin: 0 -24px 14px; padding: 10px 24px;
+  background: var(--bg); border-bottom: 1px solid var(--line);
+  font-size: 11.5px; color: var(--muted);
+}
+.board-reader .br-meta { font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+.board-reader .br-body {
+  white-space: pre-wrap; word-break: break-word;
+  font-size: 13.5px; line-height: 2.05; color: var(--ink-2);
+  padding: 4px 0 0;
+}
 .scene-card {
   background: var(--panel);
   border: 1px solid var(--line);

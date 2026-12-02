@@ -128,6 +128,7 @@ function renderBoard() {
   const ch = APP.curChapter;
   const list = $('#sceneList');
   list.innerHTML = '';
+  list.classList.remove('plain');
 
   const hasChapters = APP.chapters.length > 0;
   $('#boardEmpty').classList.toggle('hidden', hasChapters);
@@ -142,6 +143,21 @@ function renderBoard() {
   $('#boardTitle').textContent = ch.title;
   $('#boardMeta').innerHTML = `<span>${ch.words} 字</span><span>${ss.length} 个场景</span><span>${withImg} 张图</span>`;
   $('#btnExtractChapter').disabled = APP.busy;
+
+  // 还没抽场景的章节：直接把原文铺在右边，不用再点「看原文」
+  list.classList.toggle('plain', ss.length === 0);
+  if (!ss.length) {
+    const text = ch.content || '';
+    const view = el('div', 'board-reader');
+    view.innerHTML = `
+      <div class="br-head">
+        <span>${text ? '本章还没抽场景，先读原文' : '没有取到本章原文，重新导入一次这本书试试'}</span>
+        ${text ? `<span class="br-meta">${ch.words || text.length} 字</span>` : ''}
+      </div>
+      <div class="br-body">${esc(text)}</div>`;
+    list.appendChild(view);
+    return;
+  }
 
   ss.forEach((s, i) => {
     const card = el('article', 'scene-card' + (APP.curScene && APP.curScene.id === s.id ? ' active' : ''));
