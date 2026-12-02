@@ -440,6 +440,51 @@ function setProgress(on, cur, total, text) {
   p.querySelector('.ptext').textContent = text || (cur + '/' + total);
 }
 
+/* 调用过程面板：后端把每一段 / 每一批模型请求写进日志，这里轮询贴出来 */
+const OpLog = (() => {
+  function box() { return $('#opLog'); }
+  function open(title) {
+    const b = box();
+    b.querySelector('.op-log-title').textContent = title || '调用过程';
+    b.querySelector('.op-log-body').innerHTML = '';
+    b.classList.remove('hidden');
+  }
+  function add(line) {
+    const b = box();
+    if (b.classList.contains('hidden')) return;
+    const body = b.querySelector('.op-log-body');
+    body.appendChild(el('div', 'op-log-line', esc(line)));
+    body.scrollTop = body.scrollHeight;
+    const p = $('#progress');
+    if (!p.classList.contains('hidden')) {
+      p.querySelector('.ptext').textContent = String(line).replace(/^\d\d:\d\d:\d\d · /, '').slice(0, 56);
+    }
+  }
+  function clear() { box().querySelector('.op-log-body').innerHTML = ''; }
+  function close() { box().classList.add('hidden'); }
+  return { open, add, clear, close };
+})();
+
+function watchExtractLog(key, title) {
+  OpLog.open(title);
+  let alive = true;
+  let seen = 0;
+  const drain = async () => {
+    try {
+      const r = await API.extractLog(key);
+      if (r.lines.length < seen) { seen = 0; OpLog.clear(); }  // 后端换了一轮请求
+      for (; seen < r.lines.length; seen++) OpLog.add(r.lines[seen]);
+    } catch (e) { /* 服务重启 / 首次还没建日志，忽略 */ }
+  };
+  (async () => {
+    while (alive) {
+      await drain();
+      await new Promise(res => setTimeout(res, 500));
+    }
+  })();
+  return { stop: async () => { alive = false; await drain(); } };
+}
+
 async function extractChapter(ch, silent) {
   if (!ch) return;
   if (!APP.settings.llm.hasKey && !silent) {
@@ -450,6 +495,7 @@ async function extractChapter(ch, silent) {
   APP.busy = true;
   $('#btnExtractChapter').disabled = true;
   setProgress(true, 0, 0, '抽取中…');
+  const log = watchExtractLog(ch.id, `抽取 · ${ch.title}`);
   try {
     const scenes = await API.extractScenes(ch.id);
     APP.scenes = APP.scenes.filter(s => s.chapterId !== ch.id).concat(scenes);
@@ -457,6 +503,7 @@ async function extractChapter(ch, silent) {
   } catch (e) {
     toast(e.message, 'err');
   } finally {
+    await log.stop();
     APP.busy = false;
     setProgress(false);
     render();
@@ -475,6 +522,7 @@ async function extractAll() {
   for (let i = 0; i < todo.length; i++) {
     const ch = todo[i];
     setProgress(true, i, todo.length, `${i + 1}/${todo.length} · ${ch.title}`);
+    const log = watchExtractLog(ch.id, `抽取 ${i + 1}/${todo.length} · ${ch.title}`);
     try {
       const scenes = await API.extractScenes(ch.id);
       APP.scenes = APP.scenes.filter(s => s.chapterId !== ch.id).concat(scenes);
@@ -484,6 +532,8 @@ async function extractAll() {
       console.error(e);
       toast(`${ch.title} 失败：${e.message}`, 'err');
       if (fail >= 3) { toast('连续失败，已停止', 'err'); break; }
+    } finally {
+      await log.stop();
     }
     render();
   }
@@ -510,6 +560,7 @@ async function fillScenePrompts() {
   APP.busy = true;
   btn.disabled = true;
   btn.textContent = '补写中…';
+  const log = watchExtractLog(ch.id, `补写出图串 · ${ch.title}`);
   try {
     const res = await API.fillPrompts(ch.id, false);
     apply(res);
@@ -524,6 +575,7 @@ async function fillScenePrompts() {
   } catch (e) {
     toast(e.message, 'err');
   } finally {
+    await log.stop();
     APP.busy = false;
     btn.textContent = label;
     render();
@@ -1130,6 +1182,7 @@ function bind() {
     if (scenesOf(APP.curChapter.id).length && !confirm('本章已有场景，重新抽取会覆盖。继续？')) return;
     extractChapter(APP.curChapter);
   };
+  $('#opLog [data-oplog-x]').onclick = () => OpLog.close();
 
   $('#projTitle').oninput = async e => {
     APP.meta.title = e.target.value;

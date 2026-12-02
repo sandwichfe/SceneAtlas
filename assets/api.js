@@ -33,6 +33,8 @@ const API = (() => {
 
     extractCharacters: () => call('/api/extract/characters', JSON_OPTS('POST', {})),
     extractScenes: (chapterId) => call('/api/extract/scenes', JSON_OPTS('POST', { chapterId })),
+    // 抽取过程中的调用日志（逐段/逐批的模型请求与耗时）
+    extractLog: (chapterId) => call('/api/extract/log/' + encodeURIComponent(chapterId)),
     // 只补/重写本章的中英出图串，不重新切场景
     fillPrompts: (chapterId, force) => call('/api/extract/prompts', JSON_OPTS('POST', { chapterId, force: !!force })),
 

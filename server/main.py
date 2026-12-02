@@ -384,6 +384,32 @@ def image_as_ref(iid: str, cid: str):
 
 # ---------------- extract ----------------
 
+# 抽取过程中的实时进度：chapterId -> {running, lines, t0}
+# 前端在等 /api/extract/scenes 返回的同时轮询 /api/extract/log/{cid} 显示调用过程。
+EXTRACT_LOG = {}
+
+
+def start_extract_log(cid):
+    st = {'running': True, 'lines': [], 't0': time.time()}
+    EXTRACT_LOG[cid] = st
+
+    def note(msg):
+        st['lines'].append('%s · %s' % (time.strftime('%H:%M:%S'), msg))
+        if len(st['lines']) > 600:
+            del st['lines'][:300]
+        print('[抽取] %s' % msg, flush=True)  # 同时打到 run.py 那个控制台窗口
+
+    return st, note
+
+
+@app.get('/api/extract/log/{cid}')
+def extract_log(cid: str):
+    st = EXTRACT_LOG.get(cid)
+    if not st:
+        return {'running': False, 'lines': []}
+    return {'running': st['running'], 'lines': st['lines'], 'elapsed': round(time.time() - st['t0'], 1)}
+
+
 @app.post('/api/extract/characters')
 async def extract_characters():
     settings = load_settings()
@@ -428,9 +454,12 @@ async def extract_scenes(req: Request):
     if not ch:
         raise HTTPException(404, 'chapter not found')
     names = [c['name'] for c in db.list_characters()]
+    st, note = start_extract_log(cid)
     try:
-        raw = await llm.extract_scenes(load_settings()['llm'], ch, names)
+        raw = await llm.extract_scenes(load_settings()['llm'], ch, names, progress=note)
     except Exception as e:
+        note('中断：%s' % e)
+        st['running'] = False
         raise HTTPException(400, str(e))
 
     db.delete_scenes(cid)
@@ -460,6 +489,8 @@ async def extract_scenes(req: Request):
             'srcEnd': r.get('srcEnd'),
         }
         scenes.append(db.put_scene(s))
+    note('落库完成：%d 个场景，总耗时 %.1fs' % (len(scenes), time.time() - st['t0']))
+    st['running'] = False
     return scenes
 
 
@@ -472,13 +503,19 @@ async def extract_prompts(req: Request):
     scenes = db.list_scenes(cid) if cid else db.list_scenes()
     if not scenes:
         raise HTTPException(400, '这一章还没有场景')
+    key = cid or '__all__'
+    st, note = start_extract_log(key)
     try:
-        filled = await llm.fill_prompts(load_settings()['llm'], scenes, force=force)
+        filled = await llm.fill_prompts(load_settings()['llm'], scenes, force=force, progress=note)
     except Exception as e:
+        note('中断：%s' % e)
+        st['running'] = False
         raise HTTPException(400, str(e))
     for i, patch in filled.items():
         scenes[i].update(patch)
         db.put_scene(scenes[i])
+    note('落库完成：补回 %d 个场景，总耗时 %.1fs' % (len(filled), time.time() - st['t0']))
+    st['running'] = False
     return {'filled': len(filled), 'scenes': db.list_scenes(cid) if cid else db.list_scenes()}
 
 

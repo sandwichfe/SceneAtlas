@@ -1,6 +1,7 @@
 """云端 AI：角色抽取与场景抽取（提示词与前端 v1 保持一致）。"""
 import json
 import re
+import time
 
 import httpx
 
@@ -101,6 +102,23 @@ SCENE_USER = """章节标题：{title}
 
 class LLMError(Exception):
     pass
+
+
+def _note(progress, msg):
+    """把调用进度喂给上层（前端轮询显示），出错也不能影响主流程。"""
+    if not progress:
+        return
+    try:
+        progress(msg)
+    except Exception:
+        pass
+
+
+def _endpoint_name(llm):
+    try:
+        return _endpoint(llm)
+    except Exception:
+        return '(未配置 Base URL)'
 
 
 def _base(llm):
@@ -416,7 +434,7 @@ def _prompt_payload(scenes, idxs):
     return items
 
 
-async def fill_prompts(llm, scenes, force=False, batch=5):
+async def fill_prompts(llm, scenes, force=False, batch=5, progress=None):
     """补写场景的中英出图串，返回 {场景下标: {promptZh / promptEn}}。
 
     force=True 时不论原来写没写都重写，用来把被压成概括的旧数据重新铺开。
@@ -430,16 +448,28 @@ async def fill_prompts(llm, scenes, force=False, batch=5):
 
     todo = list(need)
     filled = {}
+    if not todo:
+        _note(progress, '出图串检查：%d 个场景都合格，跳过补写' % len(scenes))
+        return {}
+    rounds = (len(todo) + batch - 1) // batch
+    _note(progress, '出图串补写：%d/%d 个场景不合格，分 %d 批串行补（每批 %d 个）'
+          % (len(todo), len(scenes), rounds, batch))
     for k in range(0, len(todo), batch):
         idxs = todo[k:k + batch]
+        r = k // batch + 1
         body = json.dumps(_prompt_payload(scenes, idxs), ensure_ascii=False, indent=1)
+        _note(progress, '补写 %d/%d 批 · 发送场景 %s …'
+              % (r, rounds, ','.join('#%d' % (i + 1) for i in idxs)))
+        t0 = time.time()
+        before = len(filled)
         try:
             raw = await chat(llm, [
                 {'role': 'system', 'content': PROMPT_SYS},
                 {'role': 'user', 'content': PROMPT_USER.format(items=body)},
             ], temperature=0.4, max_tokens=4096)
             data = parse_loose(raw)
-        except Exception:
+        except Exception as e:
+            _note(progress, '补写 %d/%d 批 · 失败：%s' % (r, rounds, e))
             continue
         arr = data if isinstance(data, list) else (data.get('items') or data.get('scenes') or [])
         for it in arr:
@@ -456,13 +486,18 @@ async def fill_prompts(llm, scenes, force=False, batch=5):
                 patch['promptZh'] = zh
             if want_en and len(en.split()) >= 25:
                 patch['promptEn'] = en
+        _note(progress, '补写 %d/%d 批 · 补回 %d 个场景（%.1fs）'
+              % (r, rounds, len(filled) - before, time.time() - t0))
     return {i: p for i, p in filled.items() if p}
 
 
-async def extract_scenes(llm, chapter, character_names):
+async def extract_scenes(llm, chapter, character_names, progress=None):
     names = '、'.join(character_names) or '（暂无名单，按正文中的称呼填）'
     content = (chapter.get('content') or '').replace('\r\n', '\n')
     spans = chunks_with_spans(content)
+    _note(progress, '接口 %s · 模型 %s' % (_endpoint_name(llm), llm.get('model') or '(未填)'))
+    _note(progress, '正文 %d 字，切成 %d 段；串行调用，一段返回后才发下一段'
+          % (len(content), len(spans)))
     picked = []
     for i, (c_start, c_end) in enumerate(spans):
         chunk = content[c_start:c_end]
@@ -471,16 +506,29 @@ async def extract_scenes(llm, chapter, character_names):
         if len(spans) > 1:
             note = ('注意：这是本章正文的第 %d/%d 段，只处理这一段里的事件，'
                     '不要补全、不要与前文重复。\n\n' % (i + 1, len(spans)))
-        raw = await chat(llm, [
-            {'role': 'system', 'content': SCENE_SYS},
-            {'role': 'user', 'content': SCENE_USER.format(
-                title=chapter['title'], part_note=note, body=numbered, names=names)},
-        ], temperature=0.45)
-        data = parse_loose(raw)
+        _note(progress, '第 %d/%d 段 · 发送 %d 字，等待模型返回 …'
+              % (i + 1, len(spans), len(numbered)))
+        t0 = time.time()
+        try:
+            raw = await chat(llm, [
+                {'role': 'system', 'content': SCENE_SYS},
+                {'role': 'user', 'content': SCENE_USER.format(
+                    title=chapter['title'], part_note=note, body=numbered, names=names)},
+            ], temperature=0.45)
+            data = parse_loose(raw)
+        except Exception as e:
+            _note(progress, '第 %d/%d 段 · 失败：%s' % (i + 1, len(spans), e))
+            raise
         arr = data if isinstance(data, list) else data.get('scenes', [])
+        kept = 0
         for s in arr:
             if s and (s.get('action') or s.get('title')):
                 picked.append((s, c_start, line_spans))
+                kept += 1
+        _note(progress, '第 %d/%d 段 · 返回 %d 字，拆出 %d 个镜头（%.1fs）'
+              % (i + 1, len(spans), len(raw or ''), kept, time.time() - t0))
+
+    _note(progress, '切分完成：共 %d 个场景，开始核对出图串' % len(picked))
 
     out = []
     for i, (s, c_start, line_spans) in enumerate(picked):
@@ -513,8 +561,9 @@ async def extract_scenes(llm, chapter, character_names):
         })
 
     try:
-        patch = await fill_prompts(llm, out)
-    except Exception:
+        patch = await fill_prompts(llm, out, progress=progress)
+    except Exception as e:
+        _note(progress, '出图串补写整体失败：%s' % e)
         patch = {}
     for i, p in patch.items():
         out[i].update(p)
