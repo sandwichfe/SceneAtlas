@@ -597,3 +597,69 @@ mark.hl.on .hl-no { color: #fff; }
   .board-empty { inset: 120px 0 0 180px; }
   .bsub { display: none; }
 }
+
+/* ---------- 作品库（多本小说） ---------- */
+.side-book {
+  flex: 0 0 auto; width: 100%; text-align: left;
+  display: flex; flex-direction: column; gap: 1px;
+  padding: 11px 14px 10px;
+  border: none; border-bottom: 1px solid var(--line);
+  background: transparent;
+}
+.side-book:hover { background: var(--panel-2); }
+.sb-label { font-size: 10px; letter-spacing: .7px; color: var(--muted); text-transform: uppercase; }
+.sb-row { display: flex; align-items: center; gap: 6px; }
+.sb-name {
+  flex: 1 1 auto; min-width: 0; font-size: 12.5px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sb-more { flex: 0 0 auto; font-size: 11px; color: var(--accent); }
+
+.bk-badge { margin-left: 5px; font-size: 10px; color: var(--muted); }
+
+.book-grid { display: flex; flex-direction: column; gap: 9px; }
+.book-card {
+  display: flex; gap: 12px; align-items: center;
+  border: 1px solid var(--line); border-radius: 9px;
+  background: var(--panel-2); padding: 10px 12px;
+  cursor: pointer; transition: .13s;
+}
+.book-card:hover { border-color: var(--line-2); background: var(--panel); }
+.book-card.on { border-color: #e6d3b9; background: var(--accent-soft); cursor: default; }
+.bk-cover {
+  flex: 0 0 76px; height: 52px; border-radius: 6px; overflow: hidden;
+  background: #ece7dd; border: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 10.5px; color: var(--muted);
+}
+.bk-cover img { width: 100%; height: 100%; object-fit: cover; }
+.bk-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bk-title {
+  font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 7px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.bk-tag {
+  flex: 0 0 auto; font-size: 10px; font-weight: 500; color: var(--accent);
+  border: 1px solid #e6d3b9; background: var(--panel);
+  border-radius: 4px; padding: 0 5px; line-height: 1.5;
+}
+.bk-meta { font-size: 11.5px; color: var(--ink-2); }
+.bk-time { font-size: 11px; color: var(--muted); }
+.bk-acts { flex: 0 0 auto; display: flex; gap: 2px; align-items: center; }
+.bk-acts .mini-btn { font-size: 11.5px; padding: 3px 6px; }
+.bk-acts .mini-btn.danger { color: var(--danger); }
+.bk-acts .mini-btn.danger:hover { background: #fdf3f2; }
+
+.import-mode { display: flex; flex-direction: column; gap: 7px; }
+.im-opt {
+  display: flex; gap: 9px; align-items: flex-start;
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 9px 11px; background: var(--panel-2); cursor: pointer;
+}
+.im-opt:hover { border-color: var(--line-2); }
+.im-opt:has(input:checked) { border-color: #e6d3b9; background: var(--accent-soft); }
+.im-opt input { margin: 3px 0 0; accent-color: var(--accent); }
+.im-opt span { display: flex; flex-direction: column; gap: 1px; }
+.im-opt b { font-size: 12.5px; font-weight: 600; }
+.im-opt em { font-style: normal; font-size: 11.5px; color: var(--muted); }
+

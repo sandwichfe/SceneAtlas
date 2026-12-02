@@ -7,6 +7,7 @@
   - ComfyUI 代理 + 串行任务队列，前端只轮询 job 状态
 """
 import asyncio
+import hashlib
 import json
 import os
 import time
@@ -155,6 +156,50 @@ async def put_meta(k: str, req: Request):
     return {'ok': True}
 
 
+# ---------------- books（作品库：多本小说互不覆盖） ----------------
+
+@app.get('/api/books')
+def books_list():
+    return {'current': db.current_book_id(), 'books': db.list_books()}
+
+
+@app.get('/api/books/lookup')
+def book_lookup(sourceHash: str = None):
+    """按小说文件内容哈希找作品：同一个文件不重复建书。"""
+    return {'book': db.find_book_by_hash(sourceHash)}
+
+
+@app.post('/api/books')
+async def book_create(req: Request):
+    body = await req.json()
+    book = db.create_book((body.get('title') or '').strip(), body.get('source') or '',
+                          body.get('sourceHash') or '', body.get('sourceSize') or 0)
+    return {'book': book, 'current': book['id'], 'books': db.list_books()}
+
+
+@app.put('/api/books/{bid}')
+async def book_put(bid: str, req: Request):
+    body = await req.json()
+    db.update_book(bid, **{k: body[k] for k in ('title', 'source', 'note') if k in body})
+    return {'book': db.get_book(bid), 'current': db.current_book_id(), 'books': db.list_books()}
+
+
+@app.post('/api/books/{bid}/open')
+def book_open(bid: str):
+    """切换当前作品。"""
+    if not db.get_book(bid):
+        raise HTTPException(404, '作品不存在')
+    db.set_current_book(bid)
+    return {'book': db.get_book(bid), 'current': bid, 'books': db.list_books()}
+
+
+@app.delete('/api/books/{bid}')
+def book_delete(bid: str):
+    if not db.delete_book(bid):
+        raise HTTPException(404, '作品不存在')
+    return {'current': db.current_book_id(), 'books': db.list_books()}
+
+
 # ---------------- chapters ----------------
 
 @app.get('/api/chapters')
@@ -171,7 +216,6 @@ async def chapters_bulk(req: Request):
 @app.delete('/api/chapters')
 def chapters_clear():
     db.clear_chapters()
-    db.delete_scenes()
     return {'ok': True}
 
 
@@ -189,7 +233,7 @@ MAX_IMPORT_BYTES = 40 * 1024 * 1024
 
 @app.post('/api/import/text')
 async def import_text(req: Request):
-    """粘贴进来的正文：切章后返回章节列表，落库仍走 /api/chapters/bulk"""
+    """粘贴进来的正文：切章后返回章节列表 + 内容哈希（同文本不重复建书）"""
     body = await req.json()
     text = body.get('text') or ''
     if not text.strip():
@@ -197,19 +241,26 @@ async def import_text(req: Request):
     chs = importer.split_chapters(text)
     if not chs:
         raise HTTPException(400, '没有切出章节')
-    return chs
+    raw = text.encode('utf-8')
+    return {
+        'chapters': chs,
+        'sourceHash': hashlib.sha256(raw).hexdigest(),
+        'sourceName': '',
+        'sourceSize': len(raw),
+    }
 
 
 @app.post('/api/import/file')
 async def import_file(file: UploadFile = File(...)):
-    """上传 txt / md / epub：解析切章后返回章节列表（不落库）"""
+    """上传 txt / md / epub：解析切章后返回章节列表 + 文件哈希（不落库）"""
     data = await file.read()
     if len(data) > MAX_IMPORT_BYTES:
         raise HTTPException(413, '文件太大（上限 40MB）')
 
-    name = (file.filename or '').lower()
+    filename = file.filename or ''
+    low = filename.lower()
     try:
-        if name.endswith('.epub'):
+        if low.endswith('.epub'):
             chs = importer.epub_chapters(data)
         else:
             chs = importer.split_chapters(importer.decode_text(data))
@@ -217,7 +268,12 @@ async def import_file(file: UploadFile = File(...)):
         raise HTTPException(400, str(e))
     if not chs:
         raise HTTPException(400, '没有解析出章节')
-    return chs
+    return {
+        'chapters': chs,
+        'sourceHash': hashlib.sha256(data).hexdigest(),
+        'sourceName': filename,
+        'sourceSize': len(data),
+    }
 
 
 # ---------------- scenes ----------------
@@ -240,8 +296,7 @@ def scenes_clear(chapter_id: str = None):
         db.delete_scenes(chapter_id)
     else:
         db.delete_scenes()
-        with db.conn() as c:
-            c.execute('DELETE FROM images')
+        db.purge_images()
     return {'ok': True}
 
 
@@ -436,9 +491,11 @@ async def extract_characters():
         merged.append({k: c[k] for k in ('id', 'name', 'role', 'appearance', 'wardrobe',
                                          'props', 'description', 'promptEn', 'promptZh')})
 
+    bid = db.current_book_id()
     with db.conn() as conn:
-        old_refs = {r['id']: r['ref_path'] for r in conn.execute('SELECT id, ref_path FROM characters')}
-        conn.execute('DELETE FROM characters')
+        old_refs = {r['id']: r['ref_path'] for r in conn.execute(
+            'SELECT id, ref_path FROM characters WHERE book_id=?', (bid,))}
+        conn.execute('DELETE FROM characters WHERE book_id=?', (bid,))
     for c in merged:
         db.put_character(c)
         if old_refs.get(c['id']):
@@ -823,10 +880,12 @@ async def comfy_pull_workflow(req: Request):
 
 @app.get('/api/export')
 def export_all():
+    book = db.get_book() or {}
     return {
         'version': 2,
         'exportedAt': time.strftime('%Y-%m-%dT%H:%M:%S'),
-        'meta': {'title': db.get_meta('meta', {}).get('title', '')},
+        'book': {'id': book.get('id'), 'title': book.get('title') or ''},
+        'meta': {'title': book.get('title') or db.get_meta('meta', {}).get('title', '')},
         'chapters': db.list_chapters(),
         'scenes': db.list_scenes(),
         'characters': db.list_characters(),

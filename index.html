@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>场景绘卷 · 小说分镜工作台</title>
-<link rel="stylesheet" href="assets/app.css?v=11">
+<link rel="stylesheet" href="assets/app.css?v=12">
 </head>
 <body>
 
@@ -20,6 +20,7 @@
     <div id="langSwitch" class="lang-switch" title="最终提示词用哪种语言">
       <button data-lang="en" class="on">EN</button><button data-lang="zh">中文</button>
     </div>
+    <button id="btnBooks" class="btn ghost" title="切换 / 管理已导入的小说">作品库<span id="bookCount" class="bk-badge"></span></button>
     <button id="btnImport" class="btn">导入小说</button>
     <button id="btnExtractAll" class="btn">批量抽场景</button>
     <button id="btnPromptLab" class="btn ghost" title="粘一段小说正文，直接生成中英出图提示词">生成提示词</button>
@@ -31,6 +32,13 @@
 
 <main class="layout">
   <aside class="sidebar">
+    <button id="sideBook" class="side-book" title="切换 / 管理作品">
+      <span class="sb-label">当前作品</span>
+      <span class="sb-row">
+        <span class="sb-name" id="sideBookName">未命名作品</span>
+        <span class="sb-more">切换 ▾</span>
+      </span>
+    </button>
     <div class="side-head">
       <span>章节</span>
       <span id="chapterStats" class="stat"></span>
@@ -148,9 +156,9 @@
   <div class="op-log-body"></div>
 </div>
 
-<script src="assets/store.js?v=3"></script>
+<script src="assets/store.js?v=5"></script>
 <script src="assets/split.js?v=3"></script>
 <script src="assets/api.js?v=10"></script>
-<script src="assets/app.js?v=17"></script>
+<script src="assets/app.js?v=19"></script>
 </body>
 </html>

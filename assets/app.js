@@ -2,6 +2,8 @@
 const APP = {
   settings: null,
   meta: { title: '' },
+  book: null,     // 当前打开的作品
+  books: [],      // 作品库列表
   chapters: [],
   scenes: [],
   characters: [],
@@ -67,14 +69,76 @@ async function boot() {
   APP.settings.image.openai = Object.assign(DEFAULT_SETTINGS().image.openai, APP.settings.image.openai || {});
 
   APP.meta = await Store.getMeta('meta', { title: '' }) || { title: '' };
+  try {
+    await refreshBooks();
+  } catch (e) {
+    // 后端没升级时降级为单作品模式，不阻断启动
+    APP.books = [];
+    APP.book = null;
+  }
+  await loadBookData();
+
+  render();
+  renderBookSwitch();
+  if (!APP.chapters.length) setTimeout(openImport, 300);
+}
+
+/* 读取当前作品的全部数据（切换作品后就靠它整体换血） */
+async function loadBookData() {
   APP.characters = await Store.all('characters');
   APP.chapters = (await Store.all('chapters')).sort((a, b) => a.idx - b.idx);
   APP.scenes = await Store.all('scenes');
-
-  $('#projTitle').value = APP.meta.title || '';
   APP.curChapter = APP.chapters[0] || null;
-  render();
-  if (!APP.chapters.length) setTimeout(openImport, 300);
+  restoreChapter();
+  APP.curScene = null;
+  APP.urlCache.clear();
+  APP.meta = { title: APP.book ? APP.book.title : (APP.meta.title || '') };
+  $('#projTitle').value = APP.meta.title || '';
+}
+
+/* 记住每本作品上次读到的章节，切回来时接着看 */
+function rememberChapter() {
+  if (!APP.book || !APP.curChapter) return;
+  try { localStorage.setItem('sceneatlas.ch.' + APP.book.id, APP.curChapter.id); } catch (e) { /* ignore */ }
+}
+
+function restoreChapter() {
+  if (!APP.book) return;
+  let id = null;
+  try { id = localStorage.getItem('sceneatlas.ch.' + APP.book.id); } catch (e) { return; }
+  const ch = id && APP.chapters.find(c => c.id === id);
+  if (ch) APP.curChapter = ch;
+}
+
+async function refreshBooks() {
+  const r = await Store.listBooks();
+  APP.books = (r && r.books) || [];
+  APP.book = APP.books.find(b => b.id === (r && r.current)) || APP.books[0] || null;
+}
+
+function renderBookSwitch() {
+  const name = APP.book ? APP.book.title : '未命名作品';
+  const elName = $('#sideBookName');
+  if (elName) elName.textContent = name;
+  const badge = $('#bookCount');
+  if (badge) badge.textContent = APP.books.length > 1 ? String(APP.books.length) : '';
+  const chip = $('#sideBook');
+  if (chip) chip.title = `当前作品：${name}（共 ${APP.books.length} 本，点击切换）`;
+}
+
+function fmtWhen(ts) {
+  if (!ts) return '—';
+  const diff = (Date.now() - ts) / 1000;
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return Math.floor(diff / 60) + ' 分钟前';
+  if (diff < 86400) return Math.floor(diff / 3600) + ' 小时前';
+  const d = new Date(ts);
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+
+function autoBookTitle() {
+  const d = new Date();
+  return `未命名作品 · ${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 async function saveSettings() {
@@ -119,7 +183,7 @@ function renderSidebar() {
         ${ss.length ? `<span>${ss.length} 场</span>` : ''}
         ${withImg ? `<span class="done">${withImg} 图</span>` : ''}
       </span>`;
-    li.onclick = () => { APP.curChapter = ch; APP.curScene = null; render(); };
+    li.onclick = () => { APP.curChapter = ch; APP.curScene = null; rememberChapter(); render(); };
     ul.appendChild(li);
   });
 }
@@ -374,47 +438,224 @@ function setAsReference(scene, rec) {
   });
 }
 
+/* ============ 作品库（多本小说互相独立，可随时切回） ============ */
+async function openBooks() {
+  const m = openModal('作品库', `
+    <div class="note">每本小说各自保存章节、场景、图片和角色库。切换作品不会丢内容，随时可以切回来。</div>
+    <div id="bookGrid" class="book-grid"><div class="note">读取中…</div></div>
+  `, [
+    { text: '关闭', act: closeModal },
+    { text: '新建空作品', act: () => { closeModal(); createBlankBook(); } },
+    { text: '导入新小说', primary: true, act: () => { closeModal(); openImport(); } },
+  ], 'wide');
+  try {
+    await refreshBooks();
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+  renderBookGrid(m);
+}
+
+function renderBookGrid(m) {
+  const grid = m && m.querySelector('#bookGrid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  if (!APP.books.length) {
+    grid.innerHTML = '<div class="note">还没有作品，先导入一本小说。</div>';
+    return;
+  }
+  APP.books.forEach(b => {
+    const cur = APP.book && APP.book.id === b.id;
+    const card = el('div', 'book-card' + (cur ? ' on' : ''));
+    card.innerHTML = `
+      <div class="bk-cover">${b.coverId ? `<img src="/api/images/${b.coverId}/thumb" alt="">` : '<span>暂无成图</span>'}</div>
+      <div class="bk-main">
+        <div class="bk-title">${esc(b.title)}${cur ? '<span class="bk-tag">当前</span>' : ''}</div>
+        <div class="bk-meta">${b.chapters} 章 · ${b.words} 字 · ${b.scenes} 场 · ${b.images} 图</div>
+        <div class="bk-time">最近编辑 ${fmtWhen(b.updatedAt)}${b.source ? ` · 来源 ${esc(b.source)}` : ''}</div>
+      </div>
+      <div class="bk-acts">
+        ${cur ? '' : '<button class="mini-btn" data-open>打开</button>'}
+        <button class="mini-btn" data-rename>重命名</button>
+        <button class="mini-btn danger" data-del>删除</button>
+      </div>`;
+    card.onclick = () => { if (!cur) switchBook(b.id, m); };
+    card.querySelector('[data-rename]').onclick = ev => { ev.stopPropagation(); renameBook(b, m); };
+    card.querySelector('[data-del]').onclick = ev => { ev.stopPropagation(); deleteBook(b, m); };
+    const openBtn = card.querySelector('[data-open]');
+    if (openBtn) openBtn.onclick = ev => { ev.stopPropagation(); switchBook(b.id, m); };
+    grid.appendChild(card);
+  });
+}
+
+async function switchBook(bid, m) {
+  if (APP.book && APP.book.id === bid) return;
+  try {
+    const r = await Store.openBook(bid);
+    APP.books = (r && r.books) || APP.books;
+    APP.book = (r && r.book) || APP.books.find(b => b.id === bid) || APP.book;
+    await loadBookData();
+    render();
+    renderBookSwitch();
+    renderBookGrid(m);
+    toast('已切换到《' + APP.book.title + '》', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function renameBook(b, m) {
+  const t = prompt('作品名', b.title || '');
+  if (t == null) return;
+  try {
+    const r = await Store.updateBook(b.id, { title: t.trim() || '未命名作品' });
+    await refreshBooks();
+    if (APP.book && APP.book.id === b.id && r && r.book) {
+      APP.meta.title = APP.book.title;
+      $('#projTitle').value = APP.book.title;
+    }
+    renderBookSwitch();
+    renderBookGrid(m);
+    toast('已重命名', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function deleteBook(b, m) {
+  const tip = `删除《${b.title}》会一并删除它的 ${b.chapters} 章、${b.scenes} 个场景和 ${b.images} 张图片，无法恢复。` +
+    '\n\n确定删除？';
+  if (!confirm(tip)) return;
+  const wasCurrent = APP.book && APP.book.id === b.id;
+  try {
+    await Store.delBook(b.id);
+    await refreshBooks();
+    if (wasCurrent) {
+      await loadBookData();
+      render();
+    }
+    renderBookSwitch();
+    renderBookGrid(m);
+    toast('已删除《' + b.title + '》', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function createBlankBook() {
+  const t = prompt('新作品名（可留空）', '');
+  if (t == null) return;
+  try {
+    const r = await Store.createBook(t.trim() || autoBookTitle(), '');
+    APP.books = (r && r.books) || [];
+    APP.book = r.book;
+    await loadBookData();
+    render();
+    renderBookSwitch();
+    toast('已新建《' + APP.book.title + '》，开始导入或粘贴正文吧', 'ok');
+    setTimeout(openImport, 200);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
 /* ============ 导入 ============ */
 function openImport() {
-  let pending = null;   // 文件经后端解析好的章节，优先于文本框内容
+  let pending = null;      // 文件经后端解析好的章节，优先于文本框内容
+  let pendingName = '';    // 文件名（去扩展名），用来给新作品起名
+  let pendingFile = '';    // 完整文件名，记到作品上当作来源
+  let pendingHash = '';    // 文件内容哈希：用来判断是不是同一本小说
+  let pendingSize = 0;
+  const hasContent = APP.chapters.length > 0;
+  const curTitle = APP.book ? APP.book.title : '当前作品';
   const m = openModal('导入小说', `
-    <div class="note">支持直接粘贴正文，或拖入 <b>.txt / .md / .epub</b>。导入会重新切章，并清空现有的场景与图片（角色库保留）。</div>
+    <div class="note">支持直接粘贴正文，或拖入 <b>.txt / .md / .epub</b>。每本书各自保存章节、场景、图片与角色库。</div>
+    <div class="import-mode" id="importMode">
+      <label class="im-opt">
+        <input type="radio" name="imode" value="new" ${hasContent ? 'checked' : ''}>
+        <span><b>作为新作品导入</b><em>原来的 ${APP.books.length} 本作品完整保留，随时能切回去</em></span>
+      </label>
+      <label class="im-opt">
+        <input type="radio" name="imode" value="replace" ${hasContent ? '' : 'checked'}>
+        <span><b>覆盖当前作品</b><em>清空《${esc(curTitle)}》的章节、场景与图片，角色库保留</em></span>
+      </label>
+    </div>
+    <div class="mfield">
+      <label>作品名<span class="lab-hint">留空则用文件名 / 自动命名</span></label>
+      <input id="importBookTitle" value="${hasContent ? '' : esc(curTitle)}" placeholder="例如：长夜将尽">
+    </div>
     <div class="drop-zone" id="dropZone">把 txt / md / epub 拖到这里，或点击选择文件</div>
     <input type="file" id="fileInput" accept=".txt,.md,.epub,text/plain,application/epub+zip" class="hidden">
     <div class="mfield">
       <label>正文</label>
-      <textarea id="importText" rows="12" placeholder="第一章 ..."></textarea>
+      <textarea id="importText" rows="10" placeholder="第一章 ..."></textarea>
     </div>
   `, [
     { text: '取消', act: closeModal },
     { text: '切章并导入', primary: true, act: async () => {
       let chs = pending;
+      let hash = pendingHash;
+      let size = pendingSize;
       if (!chs) {
         const text = m.querySelector('#importText').value.trim();
         if (!text) { toast('正文是空的', 'err'); return; }
         try {
-          chs = await API.importText(text);
+          const r = await API.importText(text);
+          chs = (r && r.chapters) || [];
+          hash = (r && r.sourceHash) || '';
+          size = (r && r.sourceSize) || 0;
         } catch (e) { toast(e.message, 'err'); return; }
       }
       if (!chs || !chs.length) { toast('没有切出章节', 'err'); return; }
-      await Store.clear('chapters');
-      await Store.wipeScenes();
+      const checked = m.querySelector('input[name="imode"]:checked');
+      const mode = checked ? checked.value : 'new';
+      const typed = m.querySelector('#importBookTitle').value.trim();
       const recs = chs.map(c => ({ id: uid('ch'), idx: c.idx, title: c.title, content: c.content, words: c.words }));
-      const savedList = await Store.putMany('chapters', recs);
-      APP.chapters = (savedList && savedList.length) ? savedList : recs;
-      APP.scenes = [];
-      APP.curChapter = APP.chapters[0];
-      APP.curScene = null;
-      APP.urlCache.clear();
-      closeModal();
-      render();
-      toast(`切出 ${recs.length} 章`, 'ok');
+      try {
+        if (mode === 'new') {
+          // 同一篇小说（文件哈希一致）不重复建书，直接复用已有作品
+          let target = null;
+          if (hash) {
+            const found = await Store.lookupBook(hash);
+            target = (found && found.book) || null;
+            if (target && target.chapters > 0 &&
+              !confirm(`作品库里已经有《${target.title}》（${target.chapters} 章），是同一篇小说。\n\n继续会重切它的章节，并清空这本书的场景与图片。确定覆盖吗？`)) return;
+          }
+          if (target) {
+            const opened = await Store.openBook(target.id);
+            APP.books = (opened && opened.books) || APP.books;
+            const up = await Store.updateBook(target.id, {
+              source: pendingFile || target.source,
+              sourceHash: hash,
+              sourceSize: size,
+            });
+            APP.book = (up && up.book) || target;
+          } else {
+            const r = await Store.createBook(typed || pendingName || autoBookTitle(), {
+              source: pendingFile, sourceHash: hash, sourceSize: size,
+            });
+            APP.books = (r && r.books) || [];
+            APP.book = r.book;
+          }
+          APP.scenes = [];
+        } else if (APP.book) {
+          // 覆盖当前作品：顺手记下来源与哈希，下次能认出来
+          const patch = {};
+          if (typed && typed !== APP.book.title) patch.title = typed;
+          if (pendingFile) patch.source = pendingFile;
+          if (hash) { patch.sourceHash = hash; patch.sourceSize = size; }
+          if (Object.keys(patch).length) {
+            const r = await Store.updateBook(APP.book.id, patch);
+            if (r && r.book) APP.book = r.book;
+          }
+        }
+        await Store.putMany('chapters', recs);
+        await refreshBooks();
+        await loadBookData();
+        closeModal();
+        render();
+        renderBookSwitch();
+        toast(`切出 ${recs.length} 章，已存入《${APP.book.title}》`, 'ok');
+      } catch (e) { toast(e.message, 'err'); }
     } },
   ]);
 
   const zone = m.querySelector('#dropZone');
   const input = m.querySelector('#fileInput');
   const ta = m.querySelector('#importText');
+  const titleInput = m.querySelector('#importBookTitle');
   zone.onclick = () => input.click();
   input.onchange = () => readFile(input.files[0]);
   zone.ondragover = e => { e.preventDefault(); zone.classList.add('over'); };
@@ -424,7 +665,9 @@ function openImport() {
     if (e.dataTransfer.files[0]) readFile(e.dataTransfer.files[0]);
   };
   // 手改文本框即放弃上一次的文件解析结果
-  ta.oninput = () => { pending = null; };
+  ta.oninput = () => {
+    pending = null; pendingName = ''; pendingFile = ''; pendingHash = ''; pendingSize = 0;
+  };
 
   // 文件不再当文本读进浏览器（epub 是 zip，硬读成文本会直接把页面卡死），一律交给后端解析
   const IMPORTABLE = /\.(txt|md|epub)$/i;
@@ -433,12 +676,23 @@ function openImport() {
     if (!IMPORTABLE.test(f.name)) { toast('只支持 .txt / .md / .epub', 'err'); return; }
     if (f.size > 40 * 1024 * 1024) { toast('文件太大（上限 40MB）', 'err'); return; }
     pending = null;
+    pendingHash = '';
+    pendingSize = 0;
+    pendingName = f.name.replace(/\.[^.]+$/, '');
+    pendingFile = f.name;
     ta.value = '';
+    // 作品名还是默认值（空 / 自动命名）时，用文件名顶上
+    if (titleInput && (!titleInput.value.trim() || (!hasContent && titleInput.value === curTitle))) {
+      titleInput.value = pendingName;
+    }
     zone.textContent = f.name + ' · 解析中 ...';
     try {
-      const chs = await API.importFile(f);
-      pending = chs;
-      zone.textContent = `${f.name} · 已解析 ${chs.length} 章，点「切章并导入」完成`;
+      const r = await API.importFile(f);
+      pending = (r && r.chapters) || [];
+      pendingFile = (r && r.sourceName) || f.name;
+      pendingHash = (r && r.sourceHash) || '';
+      pendingSize = (r && r.sourceSize) || 0;
+      zone.textContent = `${f.name} · 已解析 ${pending.length} 章，点「切章并导入」完成`;
     } catch (e) {
       zone.textContent = '解析失败，重新选择文件';
       toast(e.message, 'err');
@@ -1270,7 +1524,7 @@ async function exportProject() {
   const a = document.createElement('a');
   const url = URL.createObjectURL(blob);
   a.href = url;
-  a.download = (APP.meta.title || 'scene-atlas') + '.json';
+  a.download = ((APP.book && APP.book.title) || APP.meta.title || 'scene-atlas') + '.json';
   a.click();
   // 延后释放：立刻 revoke 会让部分浏览器拿不到下载内容，整份 JSON 的 blob 就永久留在内存里
   setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -1311,6 +1565,8 @@ function closeModal() {
 function bind() {
   $$('#langSwitch button').forEach(b => { b.onclick = () => setLang(b.dataset.lang); });
   $('#btnImport').onclick = openImport;
+  $('#btnBooks').onclick = openBooks;
+  $('#sideBook').onclick = openBooks;
   $('#btnChars').onclick = openCharacters;
   $('#btnSettings').onclick = openSettings;
   $('#btnExport').onclick = exportProject;
@@ -1324,9 +1580,21 @@ function bind() {
   };
   $('#opLog [data-oplog-x]').onclick = () => OpLog.close();
 
-  $('#projTitle').oninput = async e => {
-    APP.meta.title = e.target.value;
-    await Store.setMeta('meta', APP.meta);
+  let titleTimer = null;
+  $('#projTitle').oninput = e => {
+    const v = e.target.value;
+    const bookId = APP.book ? APP.book.id : null;
+    APP.meta.title = v;
+    if (APP.book) APP.book.title = v;
+    clearTimeout(titleTimer);
+    titleTimer = setTimeout(async () => {
+      try {
+        await Store.setMeta('meta', { title: v });
+        if (bookId) await Store.updateBook(bookId, { title: v.trim() || '未命名作品' });
+        await refreshBooks();
+        renderBookSwitch();
+      } catch (err) { toast(err.message, 'err'); }
+    }, 450);
   };
 
   $('#inspClose').onclick = () => { APP.curScene = null; render(); };

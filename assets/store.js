@@ -86,6 +86,38 @@ const Store = (() => {
       return call('/api/images');
     },
 
+    /* 作品库：每本小说一份独立数据，后端用「当前作品」状态做作用域 */
+    listBooks() {
+      return call('/api/books');
+    },
+
+    // 按小说文件内容哈希查重：同一个文件视为同一本作品
+    lookupBook(sourceHash) {
+      return call('/api/books/lookup?sourceHash=' + encodeURIComponent(sourceHash || ''));
+    },
+
+    createBook(title, meta) {
+      const m = meta || {};
+      return call('/api/books', JSON_OPTS('POST', {
+        title: title || '',
+        source: m.source || '',
+        sourceHash: m.sourceHash || '',
+        sourceSize: m.sourceSize || 0,
+      }));
+    },
+
+    updateBook(id, fields) {
+      return call('/api/books/' + id, JSON_OPTS('PUT', fields || {}));
+    },
+
+    openBook(id) {
+      return call('/api/books/' + id + '/open', JSON_OPTS('POST', {}));
+    },
+
+    delBook(id) {
+      return call('/api/books/' + id, { method: 'DELETE' });
+    },
+
     exportAll() {
       return call('/api/export');
     },
