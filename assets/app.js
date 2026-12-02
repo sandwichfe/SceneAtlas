@@ -1,0 +1,865 @@
+/* 应用主逻辑 */
+const APP = {
+  settings: null,
+  meta: { title: '' },
+  chapters: [],
+  scenes: [],
+  characters: [],
+  curChapter: null,
+  curScene: null,
+  urlCache: new Map(),
+  latestImg: new Map(),
+  busy: false,
+};
+
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+const el = (tag, cls, html) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (html != null) n.innerHTML = html;
+  return n;
+};
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const uid = p => p + '_' + Math.random().toString(36).slice(2, 10);
+
+function toast(msg, kind) {
+  const t = el('div', 'toast' + (kind ? ' ' + kind : ''), esc(msg));
+  $('#toastRoot').appendChild(t);
+  setTimeout(() => { t.style.opacity = '0'; t.style.transition = 'opacity .25s'; }, 2600);
+  setTimeout(() => t.remove(), 2950);
+}
+
+/* 设置以后端为准（密钥不出服务端），这里只保留一份结构兜底 */
+const DEFAULT_SETTINGS = () => ({
+  llm: { baseUrl: '', apiKey: '', model: '', hasKey: false },
+  style: '',
+  image: {
+    provider: 'comfyui',
+    comfyUrl: 'http://127.0.0.1:8188',
+    ckpt: '',
+    width: 1024,
+    height: 576,
+    steps: 28,
+    cfg: 7,
+    sampler: 'dpmpp_2m',
+    scheduler: 'karras',
+    negative: '',
+    workflow: '',
+    openai: { baseUrl: '', apiKey: '', model: '', size: '1024x1024', hasKey: false },
+  },
+});
+
+/* ============ 启动 ============ */
+async function boot() {
+  try {
+    APP.settings = await API.getSettings();
+  } catch (e) {
+    APP.settings = DEFAULT_SETTINGS();
+    showFatal(e.message);
+  }
+  APP.settings.llm = Object.assign(DEFAULT_SETTINGS().llm, APP.settings.llm || {});
+  APP.settings.image = Object.assign(DEFAULT_SETTINGS().image, APP.settings.image || {});
+  APP.settings.image.openai = Object.assign(DEFAULT_SETTINGS().image.openai, APP.settings.image.openai || {});
+
+  APP.meta = await Store.getMeta('meta', { title: '' }) || { title: '' };
+  APP.characters = await Store.all('characters');
+  APP.chapters = (await Store.all('chapters')).sort((a, b) => a.idx - b.idx);
+  APP.scenes = await Store.all('scenes');
+
+  $('#projTitle').value = APP.meta.title || '';
+  APP.curChapter = APP.chapters[0] || null;
+  render();
+  if (!APP.chapters.length) setTimeout(openImport, 300);
+}
+
+async function saveSettings() {
+  const saved = await API.saveSettings(APP.settings);
+  APP.settings.llm = Object.assign(APP.settings.llm, saved.llm || {});
+  APP.settings.image.openai = Object.assign(APP.settings.image.openai, (saved.image || {}).openai || {});
+}
+
+async function reloadChars() {
+  APP.characters = await Store.all('characters');
+  return APP.characters;
+}
+
+/* ============ 渲染 ============ */
+function render() {
+  renderSidebar();
+  renderBoard();
+  renderInspector();
+}
+
+function scenesOf(chapterId) {
+  return APP.scenes.filter(s => s.chapterId === chapterId).sort((a, b) => a.order - b.order);
+}
+
+function renderSidebar() {
+  const ul = $('#chapterList');
+  ul.innerHTML = '';
+  const totalScenes = APP.scenes.length;
+  $('#chapterStats').textContent = APP.chapters.length
+    ? `${APP.chapters.length} 章 · ${totalScenes} 场`
+    : '';
+  $('#sidebarEmpty').classList.toggle('hidden', APP.chapters.length > 0);
+
+  APP.chapters.forEach(ch => {
+    const ss = scenesOf(ch.id);
+    const withImg = ss.filter(s => s.latestImageId).length;
+    const li = el('li', APP.curChapter && APP.curChapter.id === ch.id ? 'active' : '');
+    li.innerHTML = `
+      <span class="ci-title">${esc(ch.title)}</span>
+      <span class="ci-meta">
+        <span>${ch.words} 字</span>
+        ${ss.length ? `<span>${ss.length} 场</span>` : ''}
+        ${withImg ? `<span class="done">${withImg} 图</span>` : ''}
+      </span>`;
+    li.onclick = () => { APP.curChapter = ch; APP.curScene = null; render(); };
+    ul.appendChild(li);
+  });
+}
+
+function renderBoard() {
+  const ch = APP.curChapter;
+  const list = $('#sceneList');
+  list.innerHTML = '';
+
+  const hasChapters = APP.chapters.length > 0;
+  $('#boardEmpty').classList.toggle('hidden', hasChapters);
+  if (!ch) {
+    $('#boardTitle').textContent = '未选择章节';
+    $('#boardMeta').innerHTML = '';
+    return;
+  }
+
+  const ss = scenesOf(ch.id);
+  const withImg = ss.filter(s => s.latestImageId).length;
+  $('#boardTitle').textContent = ch.title;
+  $('#boardMeta').innerHTML = `<span>${ch.words} 字</span><span>${ss.length} 个场景</span><span>${withImg} 张图</span>`;
+  $('#btnExtractChapter').disabled = APP.busy;
+
+  ss.forEach((s, i) => {
+    const card = el('article', 'scene-card' + (APP.curScene && APP.curScene.id === s.id ? ' active' : ''));
+    const badge = s.status === 'picked' ? '<span class="sc-badge picked">采用</span>'
+      : s.status === 'rejected' ? '<span class="sc-badge rejected">弃用</span>' : '';
+    card.innerHTML = `
+      <div class="sc-thumb">${badge}<span class="ph">${String(i + 1).padStart(2, '0')}</span></div>
+      <div class="sc-body">
+        <h4 class="sc-title"><span class="no">${String(i + 1).padStart(2, '0')}</span>${esc(s.title)}</h4>
+        <p class="sc-action">${esc(s.action || '（还没有画面描述）')}</p>
+        <div class="sc-tags">
+          ${s.place ? `<span class="tag">${esc(s.place)}</span>` : ''}
+          ${s.time ? `<span class="tag">${esc(s.time)}</span>` : ''}
+          ${s.shot ? `<span class="tag shot">${esc(s.shot)}</span>` : ''}
+        </div>
+      </div>`;
+    card.onclick = () => selectScene(s.id);
+    list.appendChild(card);
+    if (s.latestImageId) hydrateThumb(s, card.querySelector('.sc-thumb'));
+  });
+}
+
+async function hydrateThumb(scene, holder) {
+  try {
+    let url = APP.urlCache.get(scene.latestImageId);
+    if (!url) {
+      const rec = await Store.get('images', scene.latestImageId);
+      if (!rec || !rec.thumbUrl) return;
+      url = rec.thumbUrl;
+      APP.urlCache.set(scene.latestImageId, url);
+    }
+    const img = el('img');
+    img.src = url;
+    img.loading = 'lazy';
+    const ph = holder.querySelector('.ph');
+    if (ph) ph.remove();
+    holder.appendChild(img);
+  } catch (e) { /* 忽略缩略图失败 */ }
+}
+
+function selectScene(id) {
+  APP.curScene = APP.scenes.find(s => s.id === id) || null;
+  render();
+}
+
+function resolveChars(names) {
+  return (names || []).map(n => APP.characters.find(c => c.name === n)
+    || APP.characters.find(c => n.includes(c.name) || c.name.includes(n)))
+    .filter(Boolean);
+}
+
+function composePrompt(scene) {
+  if (!scene) return '';
+  if (scene.promptOverride && scene.promptOverride.trim()) return scene.promptOverride.trim();
+  const parts = [];
+  if (APP.settings.style) parts.push(APP.settings.style.trim().replace(/[,\s]+$/, ''));
+  resolveChars(scene.characters).forEach(c => { if (c.promptEn) parts.push(c.promptEn.trim().replace(/[,\s]+$/, '')); });
+  if (scene.promptEn) parts.push(scene.promptEn.trim().replace(/[,\s]+$/, ''));
+  else {
+    if (scene.action) parts.push(scene.action);
+    if (scene.place) parts.push('location: ' + scene.place);
+    if (scene.time) parts.push('time: ' + scene.time);
+  }
+  return parts.filter(Boolean).join(', ');
+}
+
+function renderInspector() {
+  const s = APP.curScene;
+  const insp = $('#inspector');
+  const layout = $('.layout');
+  if (!s) {
+    insp.classList.add('hidden');
+    layout.classList.remove('inspecting');
+    return;
+  }
+  insp.classList.remove('hidden');
+  layout.classList.add('inspecting');
+
+  const idx = scenesOf(s.chapterId).findIndex(x => x.id === s.id) + 1;
+  $('#inspIndex').textContent = String(idx).padStart(2, '0');
+  $('#inspTitle').value = s.title || '';
+  $('#inspPlace').value = s.place || '';
+  $('#inspTime').value = s.time || '';
+  $('#inspAction').value = s.action || '';
+  $('#inspMood').value = s.mood || '';
+  $('#inspShot').value = s.shot || '';
+  $('#inspPromptEn').value = s.promptEn || '';
+
+  const chips = $('#inspChars');
+  chips.innerHTML = '';
+  if (!APP.characters.length) {
+    chips.innerHTML = '<span class="chip none">还没有角色卡，先到「角色库」抽取</span>';
+  } else {
+    APP.characters.forEach(c => {
+      const b = el('button', 'chip' + ((s.characters || []).includes(c.name) ? ' on' : ''), esc(c.name));
+      b.onclick = async () => {
+        const arr = s.characters || (s.characters = []);
+        const i = arr.indexOf(c.name);
+        if (i >= 0) arr.splice(i, 1); else arr.push(c.name);
+        await Store.put('scenes', s);
+        render();
+      };
+      chips.appendChild(b);
+    });
+  }
+
+  const fp = $('#finalPrompt');
+  if (document.activeElement !== fp) fp.value = composePrompt(s);
+  $('#promptSource').textContent = (s.promptOverride && s.promptOverride.trim())
+    ? '手动覆盖'
+    : (s.promptEn ? '风格 + 角色卡 + 场景' : '缺少英文串 · 回落中文');
+
+  $('#btnGenerate').disabled = APP.busy;
+  $('#btnGenerateAll').disabled = APP.busy;
+  renderImages(s);
+}
+
+async function renderImages(scene) {
+  const slot = $('#imageSlot');
+  slot.innerHTML = '';
+  const imgs = await Store.imagesForScene(scene.id);
+  if (!imgs.length) { slot.innerHTML = '<div class="note">还没有出图。先确认设置里的出图后端连得上。</div>'; return; }
+  imgs.slice(0, 4).forEach(rec => {
+    const wrap = el('div');
+    const img = el('img');
+    img.src = rec.url;
+    wrap.appendChild(img);
+    const bar = el('div', 'img-actions');
+    const dl = el('button', 'mini-btn', '下载');
+    dl.onclick = () => {
+      const a = document.createElement('a');
+      a.href = rec.url;
+      a.download = (scene.title || 'scene') + '_' + rec.seed + '.png';
+      a.click();
+    };
+    const ref = el('button', 'mini-btn', '设为角色参考图');
+    ref.onclick = () => setAsReference(scene, rec);
+    const del = el('button', 'mini-btn', '删除');
+    del.onclick = async () => {
+      await Store.del('images', rec.id);
+      const fresh = await Store.get('scenes', scene.id);
+      if (fresh) Object.assign(scene, fresh);
+      APP.urlCache.clear();
+      render();
+    };
+    bar.append(dl, ref, del);
+    wrap.appendChild(bar);
+    slot.appendChild(wrap);
+  });
+}
+
+function setAsReference(scene, rec) {
+  const chars = resolveChars(scene.characters);
+  if (!chars.length) { toast('这个场景没有关联在场人物', 'err'); return; }
+  const modal = openModal('把这张图设为角色参考图', `
+    <div class="note">选中的图会作为该角色的固定参考图，之后出图时（前提是 workflow 里有 <code>{{ref_image}}</code>）会自动带上，用来锁住长相。</div>
+    <div id="refPick" class="chip-picker"></div>
+  `, [{ text: '取消', act: closeModal }]);
+  const box = modal.querySelector('#refPick');
+  chars.forEach(c => {
+    const b = el('button', 'chip', esc(c.name) + (c.hasRef ? ' · 已设置' : ''));
+    b.onclick = async () => {
+      try {
+        await API.asRef(rec.id, c.id);
+        await reloadChars();
+        closeModal();
+        render();
+        toast('已设为 ' + c.name + ' 的参考图', 'ok');
+      } catch (e) { toast(e.message, 'err'); }
+    };
+    box.appendChild(b);
+  });
+}
+
+/* ============ 导入 ============ */
+function openImport() {
+  let pending = null;   // 文件经后端解析好的章节，优先于文本框内容
+  const m = openModal('导入小说', `
+    <div class="note">支持直接粘贴正文，或拖入 <b>.txt / .md / .epub</b>。导入会重新切章，并清空现有的场景与图片（角色库保留）。</div>
+    <div class="drop-zone" id="dropZone">把 txt / md / epub 拖到这里，或点击选择文件</div>
+    <input type="file" id="fileInput" accept=".txt,.md,.epub,text/plain,application/epub+zip" class="hidden">
+    <div class="mfield">
+      <label>正文</label>
+      <textarea id="importText" rows="12" placeholder="第一章 ..."></textarea>
+    </div>
+  `, [
+    { text: '取消', act: closeModal },
+    { text: '切章并导入', primary: true, act: async () => {
+      let chs = pending;
+      if (!chs) {
+        const text = m.querySelector('#importText').value.trim();
+        if (!text) { toast('正文是空的', 'err'); return; }
+        try {
+          chs = await API.importText(text);
+        } catch (e) { toast(e.message, 'err'); return; }
+      }
+      if (!chs || !chs.length) { toast('没有切出章节', 'err'); return; }
+      await Store.clear('chapters');
+      await Store.wipeScenes();
+      const recs = chs.map(c => ({ id: uid('ch'), idx: c.idx, title: c.title, content: c.content, words: c.words }));
+      const savedList = await Store.putMany('chapters', recs);
+      APP.chapters = (savedList && savedList.length) ? savedList : recs;
+      APP.scenes = [];
+      APP.curChapter = APP.chapters[0];
+      APP.curScene = null;
+      APP.urlCache.clear();
+      closeModal();
+      render();
+      toast(`切出 ${recs.length} 章`, 'ok');
+    } },
+  ]);
+
+  const zone = m.querySelector('#dropZone');
+  const input = m.querySelector('#fileInput');
+  const ta = m.querySelector('#importText');
+  zone.onclick = () => input.click();
+  input.onchange = () => readFile(input.files[0]);
+  zone.ondragover = e => { e.preventDefault(); zone.classList.add('over'); };
+  zone.ondragleave = () => zone.classList.remove('over');
+  zone.ondrop = e => {
+    e.preventDefault(); zone.classList.remove('over');
+    if (e.dataTransfer.files[0]) readFile(e.dataTransfer.files[0]);
+  };
+  // 手改文本框即放弃上一次的文件解析结果
+  ta.oninput = () => { pending = null; };
+
+  // 文件不再当文本读进浏览器（epub 是 zip，硬读成文本会直接把页面卡死），一律交给后端解析
+  const IMPORTABLE = /\.(txt|md|epub)$/i;
+  async function readFile(f) {
+    if (!f) return;
+    if (!IMPORTABLE.test(f.name)) { toast('只支持 .txt / .md / .epub', 'err'); return; }
+    if (f.size > 40 * 1024 * 1024) { toast('文件太大（上限 40MB）', 'err'); return; }
+    pending = null;
+    ta.value = '';
+    zone.textContent = f.name + ' · 解析中 ...';
+    try {
+      const chs = await API.importFile(f);
+      pending = chs;
+      zone.textContent = `${f.name} · 已解析 ${chs.length} 章，点「切章并导入」完成`;
+    } catch (e) {
+      zone.textContent = '解析失败，重新选择文件';
+      toast(e.message, 'err');
+    }
+  }
+}
+
+/* ============ 抽场景 ============ */
+function setProgress(on, cur, total, text) {
+  const p = $('#progress');
+  p.classList.toggle('hidden', !on);
+  if (!on) return;
+  const pct = total ? Math.round((cur / total) * 100) : 0;
+  p.querySelector('.bar i').style.width = pct + '%';
+  p.querySelector('.ptext').textContent = text || (cur + '/' + total);
+}
+
+async function extractChapter(ch, silent) {
+  if (!ch) return;
+  if (!APP.settings.llm.hasKey && !silent) {
+    toast('还没配置 AI 接口，先去设置', 'err');
+    openSettings();
+    return;
+  }
+  APP.busy = true;
+  $('#btnExtractChapter').disabled = true;
+  setProgress(true, 0, 0, '抽取中…');
+  try {
+    const scenes = await API.extractScenes(ch.id);
+    APP.scenes = APP.scenes.filter(s => s.chapterId !== ch.id).concat(scenes);
+    toast(`${ch.title} · 抽出 ${scenes.length} 个场景`, 'ok');
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    APP.busy = false;
+    setProgress(false);
+    render();
+  }
+}
+
+async function extractAll() {
+  if (!APP.chapters.length) { toast('先导入小说', 'err'); return; }
+  if (!APP.settings.llm.hasKey) { toast('还没配置 AI 接口', 'err'); openSettings(); return; }
+  const todo = APP.chapters.filter(c => scenesOf(c.id).length === 0);
+  if (!todo.length) { toast('所有章节都已经有场景了'); return; }
+  if (!confirm(`将对 ${todo.length} 个还没有场景的章节逐一抽取，可能要几分钟。继续？`)) return;
+
+  APP.busy = true;
+  let ok = 0, fail = 0;
+  for (let i = 0; i < todo.length; i++) {
+    const ch = todo[i];
+    setProgress(true, i, todo.length, `${i + 1}/${todo.length} · ${ch.title}`);
+    try {
+      const scenes = await API.extractScenes(ch.id);
+      APP.scenes = APP.scenes.filter(s => s.chapterId !== ch.id).concat(scenes);
+      ok++;
+    } catch (e) {
+      fail++;
+      console.error(e);
+      toast(`${ch.title} 失败：${e.message}`, 'err');
+      if (fail >= 3) { toast('连续失败，已停止', 'err'); break; }
+    }
+    render();
+  }
+  APP.busy = false;
+  setProgress(false);
+  render();
+  toast(`完成：${ok} 章成功${fail ? '，' + fail + ' 章失败' : ''}`, 'ok');
+}
+
+/* ============ 出图 ============ */
+async function generateScene(scene, opts = {}) {
+  const prompt = composePrompt(scene);
+  if (!prompt.trim()) { toast('提示词是空的', 'err'); return; }
+  const refIds = resolveChars(scene.characters).filter(c => c.hasRef).map(c => c.id);
+  const status = $('#genStatus');
+  if (status) status.textContent = '排队中…';
+  try {
+    const job = await API.generate({
+      sceneId: scene.id,
+      prompt,
+      refCharacterIds: refIds,
+      seed: opts.seed || null,
+    });
+    await API.waitJob(job.id, j => {
+      if (status) status.textContent = j.stage || j.status;
+    });
+    const fresh = await Store.get('scenes', scene.id);
+    if (fresh) Object.assign(scene, fresh);
+    if (status) status.textContent = '完成';
+    render();
+    return true;
+  } catch (e) {
+    if (status) status.textContent = '失败';
+    toast(e.message, 'err');
+    return false;
+  }
+}
+
+async function generateChapter() {
+  const ch = APP.curChapter;
+  if (!ch) return;
+  const ss = scenesOf(ch.id).filter(s => s.status !== 'rejected');
+  if (!ss.length) { toast('本章还没有场景', 'err'); return; }
+  if (!confirm(`将依次生成 ${ss.length} 张图，中途可以停。继续？`)) return;
+  APP.busy = true;
+  renderInspector();
+  for (let i = 0; i < ss.length; i++) {
+    setProgress(true, i, ss.length, `${i + 1}/${ss.length} 出图中`);
+    const ok = await generateScene(ss[i]);
+    if (!ok && i === 0) { toast('第一张就失败了，已停止', 'err'); break; }
+  }
+  APP.busy = false;
+  setProgress(false);
+  render();
+}
+
+/* ============ 角色库 ============ */
+function openCharacters() {
+  const m = openModal('角色库', '', [
+    { text: '关闭', act: closeModal },
+    { text: '从正文自动抽取', primary: true, act: () => autoChars(m) },
+  ], 'wide');
+
+  const body = m.querySelector('.modal-body');
+  body.innerHTML = `
+    <div class="note">角色卡是跨图一致性的核心。<b>英文外观串（promptEn）会原样拼进每一条提示词</b>，所以定稿后就别再改。参考图用于 ComfyUI 的图生图 / IPAdapter，前提是 workflow 里有 <code>{{ref_image}}</code> 占位符。</div>
+    <div id="charList"></div>
+  `;
+  renderCharList(m);
+}
+
+function renderCharList(m) {
+  const list = m.querySelector('#charList');
+  list.innerHTML = '';
+  if (!APP.characters.length) {
+    list.innerHTML = '<div class="note">还没有角色。点右下角「从正文自动抽取」，或手动新增。</div>';
+    const add = el('button', 'btn sm', '手动新增角色');
+    add.onclick = addChar;
+    list.appendChild(add);
+    return;
+  }
+  APP.characters.forEach(c => {
+    const row = el('div', 'char-row');
+    row.innerHTML = `
+      <div class="cr-left">
+        <div class="char-ref" data-ref>${c.hasRef ? '<img>' : '点击上传<br>参考图'}</div>
+        <button class="mini-btn cr-clear" data-clear>清除</button>
+      </div>
+      <div class="cr-main">
+        <div class="cr-top">
+          <input class="cr-name" data-f="name" value="${esc(c.name)}" placeholder="角色名">
+          <select class="cr-role" data-f="role">
+            ${['主角', '配角', '次要'].map(r => `<option ${c.role === r ? 'selected' : ''}>${r}</option>`).join('')}
+          </select>
+          <button class="mini-btn cr-del" data-del>删除</button>
+        </div>
+        <textarea data-f="description" rows="2" placeholder="中文外观描述（给人看）">${esc(c.description)}</textarea>
+        <textarea class="cr-en" data-f="promptEn" rows="2" placeholder="英文外观串（给模型，固定不变）">${esc(c.promptEn)}</textarea>
+      </div>`;
+    list.appendChild(row);
+
+    row.querySelectorAll('input,textarea,select').forEach(inp => {
+      inp.oninput = inp.onchange = async () => {
+        c[inp.dataset.f] = inp.value;
+        await Store.put('characters', c);
+      };
+    });
+
+    const refBox = row.querySelector('[data-ref]');
+    if (c.hasRef && c.refUrl) {
+      const im = refBox.querySelector('img');
+      im.src = c.refUrl;
+      im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
+    }
+    refBox.onclick = () => {
+      const fi = document.createElement('input');
+      fi.type = 'file'; fi.accept = 'image/*';
+      fi.onchange = () => {
+        const f = fi.files[0];
+        if (!f) return;
+        const r = new FileReader();
+        r.onload = async () => {
+          try {
+            await API.uploadCharRef(c.id, new Blob([r.result], { type: f.type }));
+            await reloadChars();
+            renderCharList(m);
+            render();
+          } catch (e) { toast(e.message, 'err'); }
+        };
+        r.readAsArrayBuffer(f);
+      };
+      fi.click();
+    };
+    row.querySelector('[data-clear]').onclick = async () => {
+      try {
+        await API.clearCharRef(c.id);
+        await reloadChars();
+        renderCharList(m);
+        render();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+    row.querySelector('[data-del]').onclick = async () => {
+      if (!confirm('删除角色「' + c.name + '」？')) return;
+      try {
+        await Store.del('characters', c.id);
+        await reloadChars();
+        renderCharList(m);
+        render();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  });
+
+  const add = el('button', 'btn sm', '手动新增角色');
+  add.onclick = addChar;
+  list.appendChild(add);
+  list.appendChild(el('div', '', '<div style="height:1px"></div>'));
+}
+
+async function addChar() {
+  const c = { id: uid('c'), name: '新角色', role: '配角', appearance: '', wardrobe: '', props: [], description: '', promptEn: '' };
+  try {
+    const saved = await Store.put('characters', c);
+    await reloadChars();
+    const m = $('.modal');
+    if (m) renderCharList(m);
+    render();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function autoChars(m) {
+  if (!APP.chapters.length) { toast('先导入正文', 'err'); return; }
+  if (!APP.settings.llm.hasKey) { toast('还没配置 AI 接口', 'err'); openSettings(); return; }
+  const btn = m.querySelector('.modal-foot .btn.primary');
+  const old = btn.textContent;
+  btn.textContent = '抽取中…'; btn.disabled = true;
+  try {
+    const list = await API.extractCharacters();
+    APP.characters = list;
+    renderCharList(m);
+    render();
+    toast(`抽到 ${list.length} 个角色`, 'ok');
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    btn.textContent = old; btn.disabled = false;
+  }
+}
+
+/* ============ 设置 ============ */
+function openSettings() {
+  const s = APP.settings;
+  const m = openModal('设置', `
+    <div class="sect-title">云端 AI · 抽场景用的语言模型</div>
+    <div class="note">填 OpenAI 兼容端点即可，请求由本地后端转发，不受浏览器 CORS 限制。Key 只存在本机 <code>data/settings.json</code>，不会下发到浏览器。</div>
+    <div class="mrow">
+      <div class="mfield"><label>Base URL</label><input id="setBase" value="${esc(s.llm.baseUrl)}" placeholder="https://api.siliconflow.cn/v1"></div>
+      <div class="mfield"><label>模型</label><input id="setModel" value="${esc(s.llm.model)}" placeholder="Qwen/Qwen2.5-72B-Instruct"></div>
+    </div>
+    <div class="mfield"><label>API Key</label><input id="setKey" type="password" value="" placeholder="${s.llm.hasKey ? '已保存 · 留空则不修改' : 'sk-...'}"></div>
+
+    <div class="sect-title">全局风格词</div>
+    <div class="mfield"><label>会拼在每条提示词最前面，一本书只改一次</label>
+      <textarea id="setStyle" rows="2">${esc(s.style)}</textarea></div>
+
+    <div class="sect-title">出图后端</div>
+    <div class="mrow">
+      <div class="mfield"><label>方式</label>
+        <select id="setProv">
+          <option value="comfyui" ${s.image.provider === 'comfyui' ? 'selected' : ''}>本地 ComfyUI</option>
+          <option value="openai" ${s.image.provider === 'openai' ? 'selected' : ''}>OpenAI 兼容图像接口</option>
+        </select>
+      </div>
+      <div class="mfield"><label>ComfyUI 地址</label><input id="setComfy" value="${esc(s.image.comfyUrl)}"></div>
+    </div>
+    <div class="note">出图请求由后端代发，不再需要给 ComfyUI 加 CORS 参数，正常启动即可。点「测试连接」会顺便把 checkpoint 列表拉下来。</div>
+    <div class="mrow">
+      <div class="mfield"><label>Checkpoint</label><input id="setCkpt" value="${esc(s.image.ckpt)}" list="ckptList" placeholder="sd_xl_base_1.0.safetensors"><datalist id="ckptList"></datalist></div>
+      <div class="mfield" style="flex:0 0 118px;"><label>&nbsp;</label><button class="btn sm" id="btnPingComfy" style="white-space:nowrap;">测试连接</button></div>
+    </div>
+    <div class="mrow">
+      <div class="mfield"><label>宽</label><input id="setW" type="number" value="${s.image.width}"></div>
+      <div class="mfield"><label>高</label><input id="setH" type="number" value="${s.image.height}"></div>
+      <div class="mfield"><label>步数</label><input id="setSteps" type="number" value="${s.image.steps}"></div>
+      <div class="mfield"><label>CFG</label><input id="setCfg" type="number" step="0.5" value="${s.image.cfg}"></div>
+    </div>
+    <div class="mrow">
+      <div class="mfield"><label>采样器</label><input id="setSampler" value="${esc(s.image.sampler)}"></div>
+      <div class="mfield"><label>调度器</label><input id="setScheduler" value="${esc(s.image.scheduler)}"></div>
+    </div>
+    <div class="mfield"><label>负向提示词</label><textarea id="setNeg" rows="2">${esc(s.image.negative)}</textarea></div>
+
+    <div class="sect-title">Workflow 模板</div>
+    <div class="note">ComfyUI 的 API 格式 JSON，用占位符标记要替换的位置：<code>{{prompt}}</code> <code>{{negative}}</code> <code>{{seed}}</code> <code>{{steps}}</code> <code>{{cfg}}</code> <code>{{width}}</code> <code>{{height}}</code> <code>{{ckpt}}</code> <code>{{prefix}}</code> <code>{{ref_image}}</code>。<br>要融合参考图，就把模板换成带 LoadImage / IPAdapter 的版本，并在 LoadImage 节点的 image 字段写 <code>{{ref_image}}</code>。</div>
+    <div class="mfield">
+      <textarea id="setWf" rows="10" style="font-size:11px;">${esc(s.image.workflow)}</textarea>
+      <button class="mini-btn" id="btnResetWf" style="align-self:flex-start;">恢复默认 txt2img 模板</button>
+    </div>
+
+    <div class="sect-title">OpenAI 兼容图像接口（备选）</div>
+    <div class="mrow">
+      <div class="mfield"><label>Base URL</label><input id="setImgBase" value="${esc(s.image.openai.baseUrl)}" placeholder="https://api.openai.com/v1"></div>
+      <div class="mfield"><label>模型</label><input id="setImgModel" value="${esc(s.image.openai.model)}" placeholder="gpt-image-1 / dall-e-3"></div>
+    </div>
+    <div class="mrow">
+      <div class="mfield"><label>API Key</label><input id="setImgKey" type="password" value="" placeholder="${s.image.openai.hasKey ? '已保存 · 留空则不修改' : 'sk-...'}"></div>
+      <div class="mfield"><label>尺寸</label><input id="setImgSize" value="${esc(s.image.openai.size)}"></div>
+    </div>
+  `, [
+    { text: '取消', act: closeModal },
+    { text: '保存', primary: true, act: async () => {
+      s.llm.baseUrl = m.querySelector('#setBase').value.trim();
+      s.llm.model = m.querySelector('#setModel').value.trim();
+      s.llm.apiKey = m.querySelector('#setKey').value.trim();
+      s.style = m.querySelector('#setStyle').value.trim();
+      s.image.provider = m.querySelector('#setProv').value;
+      s.image.comfyUrl = m.querySelector('#setComfy').value.trim();
+      s.image.ckpt = m.querySelector('#setCkpt').value.trim();
+      s.image.width = +m.querySelector('#setW').value || 1024;
+      s.image.height = +m.querySelector('#setH').value || 576;
+      s.image.steps = +m.querySelector('#setSteps').value || 28;
+      s.image.cfg = +m.querySelector('#setCfg').value || 7;
+      s.image.sampler = m.querySelector('#setSampler').value.trim();
+      s.image.scheduler = m.querySelector('#setScheduler').value.trim();
+      s.image.negative = m.querySelector('#setNeg').value;
+      try { JSON.parse(m.querySelector('#setWf').value); s.image.workflow = m.querySelector('#setWf').value; }
+      catch (e) { toast('workflow 模板不是合法 JSON，未保存该字段', 'err'); }
+      s.image.openai.baseUrl = m.querySelector('#setImgBase').value.trim();
+      s.image.openai.model = m.querySelector('#setImgModel').value.trim();
+      s.image.openai.apiKey = m.querySelector('#setImgKey').value.trim();
+      s.image.openai.size = m.querySelector('#setImgSize').value.trim();
+      await saveSettings();
+      closeModal();
+      render();
+      toast('已保存', 'ok');
+    } },
+  ]);
+
+  m.querySelector('#btnPingComfy').onclick = async (e) => {
+    e.target.disabled = true;
+    e.target.textContent = '连接中…';
+    try {
+      const url = m.querySelector('#setComfy').value.trim();
+      const res = await API.comfyPing(url);
+      if (!res.ok) throw new Error(res.error || '连接失败');
+      const ck = res.models || [];
+      const dl = m.querySelector('#ckptList');
+      dl.innerHTML = ck.map(x => `<option value="${esc(x)}">`).join('');
+      if (ck.length && !m.querySelector('#setCkpt').value) m.querySelector('#setCkpt').value = ck[0];
+      toast(`连接成功，拉到 ${ck.length} 个模型`, 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      e.target.disabled = false;
+      e.target.textContent = '测试连接';
+    }
+  };
+  m.querySelector('#btnResetWf').onclick = async () => {
+    try {
+      const d = await API.defaultWorkflow();
+      m.querySelector('#setWf').value = d.workflow;
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+/* ============ 导出 ============ */
+async function exportProject() {
+  const data = await Store.exportAll();
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (APP.meta.title || 'scene-atlas') + '.json';
+  a.click();
+  toast('已导出 JSON（不含图片）', 'ok');
+}
+
+/* ============ 弹窗 ============ */
+let modalStack = [];
+function openModal(title, html, buttons = [], size) {
+  const mask = el('div', 'modal-mask');
+  const box = el('div', 'modal' + (size ? ' ' + size : ''));
+  box.innerHTML = `
+    <div class="modal-head"><h3>${esc(title)}</h3><button class="icon-btn" data-x>×</button></div>
+    <div class="modal-body">${html}</div>
+    <div class="modal-foot"></div>`;
+  const foot = box.querySelector('.modal-foot');
+  buttons.forEach(b => {
+    const btn = el('button', 'btn' + (b.primary ? ' primary' : ' ghost'), esc(b.text));
+    btn.onclick = () => b.act(box);
+    foot.appendChild(btn);
+  });
+  box.querySelector('[data-x]').onclick = () => closeModal();
+  mask.appendChild(box);
+  mask.onclick = e => { if (e.target === mask) closeModal(); };
+  $('#modalRoot').appendChild(mask);
+  modalStack.push(mask);
+  document.addEventListener('keydown', escClose);
+  return box;
+}
+function escClose(e) { if (e.key === 'Escape') closeModal(); }
+function closeModal() {
+  const m = modalStack.pop();
+  if (m) m.remove();
+  if (!modalStack.length) document.removeEventListener('keydown', escClose);
+}
+
+/* ============ 事件绑定 ============ */
+function bind() {
+  $('#btnImport').onclick = openImport;
+  $('#btnChars').onclick = openCharacters;
+  $('#btnSettings').onclick = openSettings;
+  $('#btnExport').onclick = exportProject;
+  $('#btnExtractAll').onclick = extractAll;
+  $('#btnExtractChapter').onclick = () => {
+    if (!APP.curChapter) return;
+    if (scenesOf(APP.curChapter.id).length && !confirm('本章已有场景，重新抽取会覆盖。继续？')) return;
+    extractChapter(APP.curChapter);
+  };
+
+  $('#projTitle').oninput = async e => {
+    APP.meta.title = e.target.value;
+    await Store.setMeta('meta', APP.meta);
+  };
+
+  $('#inspClose').onclick = () => { APP.curScene = null; render(); };
+  $('#inspTitle').oninput = async e => {
+    if (!APP.curScene) return;
+    APP.curScene.title = e.target.value;
+    await Store.put('scenes', APP.curScene);
+    renderSidebar();
+  };
+
+  let saveTimer = null;
+  $$('#inspector [data-field]').forEach(inp => {
+    inp.oninput = () => {
+      if (!APP.curScene) return;
+      APP.curScene[inp.dataset.field] = inp.value;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(async () => {
+        await Store.put('scenes', APP.curScene);
+        const fp = $('#finalPrompt');
+        if (document.activeElement !== fp) fp.value = composePrompt(APP.curScene);
+      }, 350);
+    };
+  });
+
+  $('#finalPrompt').oninput = async e => {
+    if (!APP.curScene) return;
+    APP.curScene.promptOverride = e.target.value;
+    $('#promptSource').textContent = '手动覆盖';
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => Store.put('scenes', APP.curScene), 350);
+  };
+  $('#btnResetPrompt').onclick = async () => {
+    if (!APP.curScene) return;
+    APP.curScene.promptOverride = '';
+    await Store.put('scenes', APP.curScene);
+    $('#finalPrompt').value = composePrompt(APP.curScene);
+    renderInspector();
+  };
+
+  $('#btnGenerate').onclick = () => APP.curScene && generateScene(APP.curScene);
+  $('#btnGenerateAll').onclick = generateChapter;
+  $('#btnOpenChar').onclick = openCharacters;
+}
+
+function showFatal(msg) {
+  let b = document.getElementById('fatalBanner');
+  if (!b) {
+    b = el('div', 'fatal');
+    b.id = 'fatalBanner';
+    document.querySelector('.board').prepend(b);
+  }
+  b.innerHTML = `<b>启动失败</b><span>${esc(msg)}</span><button class="btn sm">重新加载</button>`;
+  b.querySelector('button').onclick = () => location.reload();
+  console.error('[场景绘卷]', msg);
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  bind();
+  boot().catch(e => showFatal(e.message || String(e)));
+});
+
+window.addEventListener('error', e => {
+  if (!APP.chapters.length) showFatal((e.message || '脚本错误') + '（' + (e.filename || '').split('/').pop() + ':' + e.lineno + '）');
+});

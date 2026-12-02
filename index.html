@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>场景绘卷 · 小说分镜工作台</title>
+<link rel="stylesheet" href="assets/app.css?v=3">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="mark"></span>
+    <span class="bname">场景绘卷</span>
+    <span class="bsub">小说 · 章节 · 分镜 · 成图</span>
+    <span class="ver">v2.0</span>
+  </div>
+  <input id="projTitle" class="proj-title" placeholder="未命名作品" value="">
+  <div class="topbar-actions">
+    <button id="btnImport" class="btn">导入小说</button>
+    <button id="btnExtractAll" class="btn">批量抽场景</button>
+    <button id="btnChars" class="btn ghost">角色库</button>
+    <button id="btnSettings" class="btn ghost">设置</button>
+    <button id="btnExport" class="btn ghost">导出</button>
+  </div>
+</header>
+
+<main class="layout">
+  <aside class="sidebar">
+    <div class="side-head">
+      <span>章节</span>
+      <span id="chapterStats" class="stat"></span>
+    </div>
+    <div id="sidebarEmpty" class="side-empty">
+      <p>还没有内容</p>
+      <p class="hint">点右上角「导入小说」粘贴或拖入 txt</p>
+    </div>
+    <ul id="chapterList" class="chapter-list"></ul>
+  </aside>
+
+  <section class="board">
+    <div class="board-head">
+      <div class="bh-left">
+        <h2 id="boardTitle">未选择章节</h2>
+        <div id="boardMeta" class="bh-meta"></div>
+      </div>
+      <div class="bh-right">
+        <div id="progress" class="progress hidden">
+          <div class="bar"><i></i></div>
+          <span class="ptext"></span>
+        </div>
+        <button id="btnExtractChapter" class="btn sm">抽取本章场景</button>
+      </div>
+    </div>
+    <div id="sceneList" class="scene-list"></div>
+    <div id="boardEmpty" class="board-empty">
+      <div class="empty-art"></div>
+      <h3>工作台准备就绪</h3>
+      <p>导入小说后，章节会自动切开；点「抽取本章场景」把文字拆成可出图的场景卡。</p>
+    </div>
+  </section>
+
+  <aside id="inspector" class="inspector hidden">
+    <div class="insp-head">
+      <span id="inspIndex" class="ord"></span>
+      <input id="inspTitle" class="insp-title" placeholder="场景标题">
+      <button id="inspClose" class="icon-btn" title="关闭">×</button>
+    </div>
+    <div class="insp-body">
+      <div class="field-row">
+        <label>地点</label>
+        <input id="inspPlace" data-field="place" placeholder="老城区公寓 · 内景">
+      </div>
+      <div class="field-row">
+        <label>时段 / 环境</label>
+        <input id="inspTime" data-field="time" placeholder="深夜 · 雨">
+      </div>
+      <div class="field-row">
+        <label>在场人物</label>
+        <div id="inspChars" class="chip-picker"></div>
+      </div>
+      <div class="field-row">
+        <label>画面动作</label>
+        <textarea id="inspAction" data-field="action" rows="3" placeholder="看得见的画面：谁在做什么、姿态、朝向、彼此距离"></textarea>
+      </div>
+      <div class="field-row two">
+        <div>
+          <label>情绪</label>
+          <input id="inspMood" data-field="mood" placeholder="压抑 · 试探">
+        </div>
+        <div>
+          <label>镜头</label>
+          <input id="inspShot" data-field="shot" placeholder="中景 · 低角度 · 双人对角">
+        </div>
+      </div>
+      <div class="field-row">
+        <label>英文出图串<span class="lab-hint">留空则只用角色卡 + 风格词</span></label>
+        <textarea id="inspPromptEn" data-field="promptEn" rows="3" placeholder="A man in a dark coat stands under the eaves..."></textarea>
+      </div>
+
+      <div class="prompt-box">
+        <div class="pb-head">
+          <span>最终提示词</span>
+          <button id="btnOpenChar" class="mini-btn">编辑角色库</button>
+        </div>
+        <textarea id="finalPrompt" rows="5" spellcheck="false"></textarea>
+        <div class="pb-foot">
+          <span id="promptSource" class="psrc"></span>
+          <button id="btnResetPrompt" class="mini-btn">还原</button>
+        </div>
+      </div>
+
+      <div class="gen-row">
+        <button id="btnGenerate" class="btn primary">生成图片</button>
+        <button id="btnGenerateAll" class="btn ghost">本章全出</button>
+        <span id="genStatus" class="gen-status"></span>
+      </div>
+
+      <div id="imageSlot" class="image-slot"></div>
+    </div>
+  </aside>
+</main>
+
+<div id="modalRoot"></div>
+<div id="toastRoot" class="toast-root"></div>
+
+<script src="assets/store.js?v=3"></script>
+<script src="assets/split.js?v=3"></script>
+<script src="assets/api.js?v=4"></script>
+<script src="assets/app.js?v=4"></script>
+</body>
+</html>

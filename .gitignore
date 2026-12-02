@@ -1,0 +1,38 @@
+# 虚拟环境（每台机器自己重建，由 setup.bat 生成）
+.venv/
+venv/
+env/
+ENV/
+
+# 运行时数据：SQLite 库、生成的图、缩略图、参考图，以及 data/settings.json 里的密钥
+# 目录在 server/db.py 启动时自动 makedirs，无需提交占位文件
+data/
+
+# 兜底：万一数据目录被改名/移动，也别把库文件带进仓库
+*.db
+*.db-shm
+*.db-wal
+*.sqlite3
+
+# 环境变量文件（本项目用 data/settings.json，这里防手滑）
+.env
+.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

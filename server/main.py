@@ -1,0 +1,672 @@
+"""场景绘卷 · 本地后端（FastAPI）
+
+职责：
+  - SQLite 存章节 / 场景 / 角色 / 图片元数据
+  - 图片落盘到 data/images，缩略图落 data/thumbs
+  - 云端 LLM 抽角色、抽场景（密钥只在服务端）
+  - ComfyUI 代理 + 串行任务队列，前端只轮询 job 状态
+"""
+import asyncio
+import json
+import os
+import time
+import uuid
+
+from fastapi import FastAPI, HTTPException, UploadFile, File, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import db, comfy, importer, llm
+
+APP_ROOT = db.ROOT
+
+DEFAULT_SETTINGS = {
+    'llm': {
+        'baseUrl': 'https://api.siliconflow.cn/v1',
+        'apiKey': '',
+        'model': 'Qwen/Qwen2.5-72B-Instruct',
+    },
+    'style': ('cinematic film still, photorealistic, 35mm lens, natural light, '
+              'shallow depth of field, muted teal and amber color grade, subtle film grain, high detail'),
+    'image': {
+        'provider': 'comfyui',
+        'comfyUrl': 'http://127.0.0.1:8188',
+        'ckpt': '',
+        'width': 1024,
+        'height': 576,
+        'steps': 28,
+        'cfg': 7,
+        'sampler': 'dpmpp_2m',
+        'scheduler': 'karras',
+        'negative': ('cartoon, anime, illustration, painting, 3d render, plastic skin, '
+                     'deformed hands, extra fingers, bad anatomy, text, watermark, logo, '
+                     'lowres, oversaturated, oversmooth'),
+        'workflow': comfy.DEFAULT_WORKFLOW,
+        'openai': {'baseUrl': '', 'apiKey': '', 'model': '', 'size': '1024x1024'},
+    },
+}
+
+
+# ---------------- settings ----------------
+
+def load_settings():
+    s = json.loads(json.dumps(DEFAULT_SETTINGS))
+    if os.path.exists(db.SETTINGS_PATH):
+        try:
+            with open(db.SETTINGS_PATH, 'r', encoding='utf-8') as f:
+                saved = json.load(f)
+            for k, v in saved.items():
+                if isinstance(v, dict) and isinstance(s.get(k), dict):
+                    s[k].update(v)
+                    if k == 'image' and isinstance(v.get('openai'), dict):
+                        s['image']['openai'].update(v['openai'])
+                else:
+                    s[k] = v
+        except Exception:
+            pass
+    return s
+
+
+def save_settings(s):
+    with open(db.SETTINGS_PATH, 'w', encoding='utf-8') as f:
+        json.dump(s, f, ensure_ascii=False, indent=2)
+
+
+def public_settings(s):
+    d = json.loads(json.dumps(s))
+    d['llm']['hasKey'] = bool(d['llm'].get('apiKey'))
+    d['llm']['apiKey'] = ''
+    d['image']['openai']['hasKey'] = bool(d['image']['openai'].get('apiKey'))
+    d['image']['openai']['apiKey'] = ''
+    return d
+
+
+# ---------------- app ----------------
+
+app = FastAPI(title='场景绘卷')
+
+CANCELED = set()
+
+
+@app.on_event('startup')
+async def _startup():
+    db.init()
+    asyncio.create_task(worker_loop())
+
+
+# ---------------- meta / settings ----------------
+
+@app.get('/api/settings')
+def get_settings():
+    return public_settings(load_settings())
+
+
+@app.put('/api/settings')
+async def put_settings(req: Request):
+    incoming = await req.json()
+    cur = load_settings()
+
+    def merge(dst, src, key_path=''):
+        for k, v in (src or {}).items():
+            if k in ('hasKey',):
+                continue
+            if isinstance(v, dict) and isinstance(dst.get(k), dict):
+                merge(dst[k], v, key_path + '.' + k)
+            elif k in ('apiKey',) and (v == '' or v is None):
+                continue  # 空值表示不修改
+            else:
+                dst[k] = v
+
+    merge(cur, incoming)
+    save_settings(cur)
+    return public_settings(cur)
+
+
+@app.get('/api/meta/{k}')
+def get_meta(k: str):
+    return {'v': db.get_meta(k, None)}
+
+
+@app.put('/api/meta/{k}')
+async def put_meta(k: str, req: Request):
+    body = await req.json()
+    db.set_meta(k, body.get('v'))
+    return {'ok': True}
+
+
+# ---------------- chapters ----------------
+
+@app.get('/api/chapters')
+def chapters():
+    return db.list_chapters()
+
+
+@app.post('/api/chapters/bulk')
+async def chapters_bulk(req: Request):
+    items = await req.json()
+    return db.replace_chapters(items)
+
+
+@app.delete('/api/chapters')
+def chapters_clear():
+    db.clear_chapters()
+    db.delete_scenes()
+    return {'ok': True}
+
+
+@app.put('/api/chapters/{cid}')
+async def chapter_put(cid: str, req: Request):
+    body = await req.json()
+    allowed = {k: body[k] for k in ('title', 'content', 'words') if k in body}
+    return db.update_chapter(cid, **allowed)
+
+
+# ---------------- 导入解析（切章在后端做，前端只负责传文本/文件） ----------------
+
+MAX_IMPORT_BYTES = 40 * 1024 * 1024
+
+
+@app.post('/api/import/text')
+async def import_text(req: Request):
+    """粘贴进来的正文：切章后返回章节列表，落库仍走 /api/chapters/bulk"""
+    body = await req.json()
+    text = body.get('text') or ''
+    if not text.strip():
+        raise HTTPException(400, '正文是空的')
+    chs = importer.split_chapters(text)
+    if not chs:
+        raise HTTPException(400, '没有切出章节')
+    return chs
+
+
+@app.post('/api/import/file')
+async def import_file(file: UploadFile = File(...)):
+    """上传 txt / md / epub：解析切章后返回章节列表（不落库）"""
+    data = await file.read()
+    if len(data) > MAX_IMPORT_BYTES:
+        raise HTTPException(413, '文件太大（上限 40MB）')
+
+    name = (file.filename or '').lower()
+    try:
+        if name.endswith('.epub'):
+            chs = importer.epub_chapters(data)
+        else:
+            chs = importer.split_chapters(importer.decode_text(data))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not chs:
+        raise HTTPException(400, '没有解析出章节')
+    return chs
+
+
+# ---------------- scenes ----------------
+
+@app.get('/api/scenes')
+def scenes(chapter_id: str = None):
+    return db.list_scenes(chapter_id)
+
+
+@app.post('/api/scenes/bulk')
+async def scenes_bulk(req: Request):
+    items = await req.json()
+    db.put_scenes(items)
+    return {'ok': True, 'count': len(items)}
+
+
+@app.delete('/api/scenes')
+def scenes_clear(chapter_id: str = None):
+    if chapter_id:
+        db.delete_scenes(chapter_id)
+    else:
+        db.delete_scenes()
+        with db.conn() as c:
+            c.execute('DELETE FROM images')
+    return {'ok': True}
+
+
+@app.get('/api/scenes/{sid}')
+def scene_get(sid: str):
+    s = db.get_scene(sid)
+    if not s:
+        raise HTTPException(404, 'scene not found')
+    return s
+
+
+@app.put('/api/scenes/{sid}')
+async def scene_put(sid: str, req: Request):
+    body = await req.json()
+    body['id'] = sid
+    return db.put_scene(body)
+
+
+@app.get('/api/scenes/{sid}/images')
+def scene_images(sid: str):
+    return db.list_images(sid)
+
+
+# ---------------- characters ----------------
+
+@app.get('/api/characters')
+def characters():
+    return db.list_characters()
+
+
+@app.post('/api/characters/bulk')
+async def characters_bulk(req: Request):
+    items = await req.json()
+    return db.replace_characters(items)
+
+
+@app.put('/api/characters/{cid}')
+async def character_put(cid: str, req: Request):
+    body = await req.json()
+    body['id'] = cid
+    return db.put_character(body)
+
+
+@app.delete('/api/characters/{cid}')
+def character_del(cid: str):
+    db.delete_character(cid)
+    return {'ok': True}
+
+
+@app.post('/api/characters/{cid}/ref')
+async def character_ref(cid: str, file: UploadFile = File(...)):
+    data = await file.read()
+    name = cid + '.png'
+    with open(os.path.join(db.REF_DIR, name), 'wb') as f:
+        f.write(data)
+    db.set_character_ref(cid, name)
+    return {'ok': True}
+
+
+@app.get('/api/refs/{cid}')
+def get_ref(cid: str):
+    row = db.get_character_row(cid)
+    if not row or not row['ref_path']:
+        raise HTTPException(404, 'no ref')
+    p = os.path.join(db.REF_DIR, row['ref_path'])
+    if not os.path.exists(p):
+        raise HTTPException(404, 'no ref')
+    return FileResponse(p, headers={'Cache-Control': 'no-store'})
+
+
+@app.delete('/api/characters/{cid}/ref')
+def character_ref_clear(cid: str):
+    db.clear_character_ref(cid)
+    return {'ok': True}
+
+
+# ---------------- images ----------------
+
+@app.get('/api/images')
+def images(scene_id: str = None):
+    return db.list_images(scene_id)
+
+
+@app.get('/api/images/{iid}')
+def image_get(iid: str):
+    r = db.get_image(iid)
+    if not r:
+        raise HTTPException(404, 'image not found')
+    return db.image_out(r)
+
+
+@app.get('/api/images/{iid}/file')
+def image_file(iid: str):
+    r = db.get_image(iid)
+    if not r or not r['path']:
+        raise HTTPException(404, 'image not found')
+    p = os.path.join(db.IMG_DIR, os.path.basename(r['path']))
+    if not os.path.exists(p):
+        raise HTTPException(404, 'file missing')
+    return FileResponse(p, headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/api/images/{iid}/thumb')
+def image_thumb(iid: str):
+    r = db.get_image(iid)
+    if not r:
+        raise HTTPException(404, 'image not found')
+    if r['thumb_path']:
+        p = os.path.join(db.THUMB_DIR, os.path.basename(r['thumb_path']))
+        if os.path.exists(p):
+            return FileResponse(p, headers={'Cache-Control': 'no-store'})
+    return image_file(iid)
+
+
+@app.delete('/api/images/{iid}')
+def image_del(iid: str):
+    r = db.get_image(iid)
+    db.delete_image(iid)
+    if r:
+        db.recount_scene_images(r['scene_id'])
+    return {'ok': True}
+
+
+@app.post('/api/images/{iid}/as-ref/{cid}')
+def image_as_ref(iid: str, cid: str):
+    r = db.get_image(iid)
+    if not r:
+        raise HTTPException(404, 'image not found')
+    src = os.path.join(db.IMG_DIR, os.path.basename(r['path']))
+    if not os.path.exists(src):
+        raise HTTPException(404, 'file missing')
+    with open(src, 'rb') as f:
+        data = f.read()
+    name = cid + '.png'
+    with open(os.path.join(db.REF_DIR, name), 'wb') as f:
+        f.write(data)
+    db.set_character_ref(cid, name)
+    return {'ok': True}
+
+
+# ---------------- extract ----------------
+
+@app.post('/api/extract/characters')
+async def extract_characters():
+    settings = load_settings()
+    chs = db.list_chapters()
+    if not chs:
+        raise HTTPException(400, '还没有导入正文')
+    sample = ('\n\n'.join(c['title'] + '\n' + c['content'] for c in chs[:3]) or '')[:14000]
+    try:
+        items = await llm.extract_characters(settings['llm'], sample)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+    # 保留已有角色的 id 与参考图
+    existing = {c['name']: c for c in db.list_characters()}
+    merged = []
+    for c in items:
+        old = existing.get(c['name'])
+        c['id'] = old['id'] if old else db.new_id('c')
+        c['ord'] = len(merged)
+        merged.append(c)
+    keep = [c for n, c in existing.items() if n not in {x['name'] for x in items}]
+    for i, c in enumerate(keep):
+        c['ord'] = len(merged) + i
+        merged.append({k: c[k] for k in ('id', 'name', 'role', 'appearance', 'wardrobe',
+                                         'props', 'description', 'promptEn')})
+
+    with db.conn() as conn:
+        old_refs = {r['id']: r['ref_path'] for r in conn.execute('SELECT id, ref_path FROM characters')}
+        conn.execute('DELETE FROM characters')
+    for c in merged:
+        db.put_character(c)
+        if old_refs.get(c['id']):
+            db.set_character_ref(c['id'], old_refs[c['id']])
+    return db.list_characters()
+
+
+@app.post('/api/extract/scenes')
+async def extract_scenes(req: Request):
+    body = await req.json()
+    cid = body.get('chapterId')
+    ch = db.get_chapter(cid)
+    if not ch:
+        raise HTTPException(404, 'chapter not found')
+    names = [c['name'] for c in db.list_characters()]
+    try:
+        raw = await llm.extract_scenes(load_settings()['llm'], ch, names)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+    db.delete_scenes(cid)
+    scenes = []
+    for r in raw:
+        s = {
+            'id': db.new_id('s'),
+            'chapterId': cid,
+            'order': r['order'],
+            'title': r['title'],
+            'place': r['place'],
+            'time': r['time'],
+            'characters': r['characters'],
+            'action': r['action'],
+            'mood': r['mood'],
+            'shot': r['shot'],
+            'keyObjects': r['keyObjects'],
+            'quote': r['quote'],
+            'promptEn': r['promptEn'],
+            'promptOverride': '',
+            'status': 'pending',
+            'latestImageId': None,
+            'imageCount': 0,
+        }
+        scenes.append(db.put_scene(s))
+    return scenes
+
+
+# ---------------- generate / jobs ----------------
+
+@app.post('/api/generate')
+async def generate(req: Request):
+    body = await req.json()
+    sid = body.get('sceneId')
+    scene = db.get_scene(sid)
+    if not scene:
+        raise HTTPException(404, 'scene not found')
+    prompt = (body.get('prompt') or '').strip()
+    if not prompt:
+        raise HTTPException(400, '提示词是空的')
+    seed = body.get('seed')
+    if seed in (None, ''):
+        seed = int(time.time() * 1000) % (10 ** 15)
+    ref_ids = body.get('refCharacterIds') or []
+    job = db.add_job(sid, prompt, seed, ref_ids)
+    return job
+
+
+@app.get('/api/jobs/{jid}')
+def job_get(jid: str):
+    j = db.get_job(jid)
+    if not j:
+        raise HTTPException(404, 'job not found')
+    return j
+
+
+@app.post('/api/jobs/{jid}/cancel')
+async def job_cancel(jid: str):
+    j = db.get_job(jid)
+    if not j:
+        raise HTTPException(404, 'job not found')
+    CANCELED.add(jid)
+    db.update_job(jid, status='canceled', stage='已取消')
+    if j['status'] == 'running':
+        await comfy.interrupt(load_settings()['image'].get('comfyUrl'))
+    return {'ok': True}
+
+
+class Canceled(Exception):
+    pass
+
+
+def friendly_net_error(err, url):
+    """把 httpx 的底层连接错误翻译成人话"""
+    msg = str(err)
+    low = msg.lower()
+    if 'connect' in low or 'connection' in low or 'timeout' in low:
+        return '连不上 ComfyUI（%s）：确认它已启动、端口对得上。原始错误：%s' % (url, msg)
+    return msg
+
+
+def _save_thumb(src, dst, size=512):
+    try:
+        from PIL import Image
+        im = Image.open(src)
+        im.thumbnail((size, size))
+        if im.mode not in ('RGB', 'L'):
+            im = im.convert('RGB')
+        im.save(dst, 'JPEG', quality=82)
+    except Exception:
+        pass
+
+
+async def run_job(job):
+    jid = job['id']
+    img_cfg = load_settings()['image']
+    try:
+        db.update_job(jid, status='running', stage='准备中')
+        if jid in CANCELED:
+            raise Canceled()
+
+        ref_name = ''
+        has_ref_slot = '{{ref_image}}' in (img_cfg.get('workflow') or '')
+        if img_cfg.get('provider') == 'comfyui' and has_ref_slot:
+            for cid in db.job_ref_ids(jid):
+                row = db.get_character_row(cid)
+                if row and row['ref_path']:
+                    p = os.path.join(db.REF_DIR, row['ref_path'])
+                    if os.path.exists(p):
+                        with open(p, 'rb') as f:
+                            ref_name = await comfy.upload_image(
+                                img_cfg['comfyUrl'], f.read(), 'ref_%s.png' % cid)
+                        break
+
+        if jid in CANCELED:
+            raise Canceled()
+
+        if img_cfg.get('provider') == 'openai':
+            data, seed_used = await _gen_openai(img_cfg, job)
+            meta = {'backend': 'openai'}
+        else:
+            seed_used = job['seed']
+            wf = comfy.build_workflow(img_cfg.get('workflow') or comfy.DEFAULT_WORKFLOW, {
+                'prompt': job['prompt'],
+                'negative': img_cfg.get('negative') or '',
+                'seed': seed_used,
+                'steps': img_cfg.get('steps', 28),
+                'cfg': img_cfg.get('cfg', 7),
+                'sampler': img_cfg.get('sampler', 'dpmpp_2m'),
+                'scheduler': img_cfg.get('scheduler', 'karras'),
+                'width': img_cfg.get('width', 1024),
+                'height': img_cfg.get('height', 576),
+                'ckpt': img_cfg.get('ckpt') or '',
+                'prefix': 'atlas',
+                'ref_image': ref_name,
+            })
+            db.update_job(jid, stage='提交任务')
+            pid = await comfy.queue_prompt(img_cfg['comfyUrl'], wf)
+
+            def on_stage(text):
+                if jid in CANCELED:
+                    raise Canceled()
+                db.update_job(jid, stage=text)
+
+            imgs = await comfy.wait_for(img_cfg['comfyUrl'], pid, on_stage)
+            data = await comfy.fetch_image(img_cfg['comfyUrl'], imgs[0])
+            meta = {'backend': 'comfyui', 'promptId': pid, 'filename': imgs[0].get('filename')}
+
+        if jid in CANCELED:
+            raise Canceled()
+
+        iid = db.new_id('img')
+        fname = iid + '.png'
+        path = os.path.join(db.IMG_DIR, fname)
+        with open(path, 'wb') as f:
+            f.write(data)
+        thumb = iid + '.jpg'
+        _save_thumb(path, os.path.join(db.THUMB_DIR, thumb))
+
+        rec = db.add_image({
+            'id': iid, 'scene_id': job['sceneId'], 'chapter_id': (db.get_scene(job['sceneId']) or {}).get('chapterId'),
+            'path': fname, 'thumb_path': thumb, 'prompt': job['prompt'],
+            'seed': seed_used, 'meta': meta,
+        })
+
+        scene = db.get_scene(job['sceneId'])
+        if scene:
+            scene['latestImageId'] = iid
+            scene['imageCount'] = (scene.get('imageCount') or 0) + 1
+            db.put_scene(scene)
+
+        db.update_job(jid, status='done', stage='完成', image_id=iid)
+    except Canceled:
+        db.update_job(jid, status='canceled', stage='已取消')
+    except Exception as e:
+        db.update_job(jid, status='failed', stage='失败',
+                      error=friendly_net_error(e, img_cfg.get('comfyUrl'))[:500])
+    finally:
+        CANCELED.discard(jid)
+
+
+async def _gen_openai(img_cfg, job):
+    import httpx
+    conf = img_cfg.get('openai') or {}
+    url = (conf.get('baseUrl') or '').rstrip('/') + '/images/generations'
+    headers = {'Content-Type': 'application/json'}
+    if conf.get('apiKey'):
+        headers['Authorization'] = 'Bearer ' + conf['apiKey']
+    body = {
+        'model': conf.get('model'), 'prompt': job['prompt'], 'n': 1,
+        'size': conf.get('size') or '1024x1024', 'response_format': 'b64_json',
+    }
+    async with httpx.AsyncClient(timeout=300) as cli:
+        r = await cli.post(url, json=body, headers=headers)
+        if r.status_code >= 400:
+            body.pop('response_format', None)
+            r = await cli.post(url, json=body, headers=headers)
+        if r.status_code >= 400:
+            raise RuntimeError('出图接口 %s：%s' % (r.status_code, r.text[:300]))
+        d = r.json()
+    item = (d.get('data') or [{}])[0]
+    if item.get('b64_json'):
+        import base64
+        return base64.b64decode(item['b64_json']), 0
+    if item.get('url'):
+        async with httpx.AsyncClient(timeout=120, follow_redirects=True) as cli:
+            r = await cli.get(item['url'])
+            return r.content, 0
+    raise RuntimeError('无法解析出图接口返回')
+
+
+async def worker_loop():
+    while True:
+        try:
+            job = await asyncio.to_thread(db.next_queued_job)
+            if not job:
+                await asyncio.sleep(1.0)
+                continue
+            await run_job(job)
+        except Exception as e:
+            print('[worker]', e)
+            await asyncio.sleep(1.0)
+
+
+# ---------------- comfy helpers ----------------
+
+@app.get('/api/comfy/ping')
+async def comfy_ping(url: str = None):
+    u = url or load_settings()['image'].get('comfyUrl')
+    try:
+        stats = await comfy.ping(u)
+        mods = await comfy.models(u)
+        return {'ok': True, 'models': mods, 'stats': stats}
+    except Exception as e:
+        return JSONResponse({'ok': False, 'error': friendly_net_error(e, u)}, status_code=200)
+
+
+@app.get('/api/default-workflow')
+def default_workflow():
+    return {'workflow': comfy.DEFAULT_WORKFLOW}
+
+
+# ---------------- export ----------------
+
+@app.get('/api/export')
+def export_all():
+    return {
+        'version': 2,
+        'exportedAt': time.strftime('%Y-%m-%dT%H:%M:%S'),
+        'meta': {'title': db.get_meta('meta', {}).get('title', '')},
+        'chapters': db.list_chapters(),
+        'scenes': db.list_scenes(),
+        'characters': db.list_characters(),
+    }
+
+
+# ---------------- 静态站点 ----------------
+
+if os.path.isdir(os.path.join(APP_ROOT, 'assets')):
+    app.mount('/', StaticFiles(directory=APP_ROOT, html=True), name='static')

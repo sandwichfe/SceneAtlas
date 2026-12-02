@@ -1,0 +1,93 @@
+/* 数据层：全部走本地后端（FastAPI + SQLite），接口形状与 v1 的 IndexedDB 版保持一致 */
+const Store = (() => {
+  async function call(path, opts) {
+    let r;
+    try {
+      r = await fetch(path, opts);
+    } catch (e) {
+      throw new Error('连不上本地服务，确认 run.py 那个窗口还开着');
+    }
+    if (!r.ok) {
+      let msg = 'HTTP ' + r.status;
+      try {
+        const t = await r.text();
+        try { const j = JSON.parse(t); msg = j.detail || j.error || t; } catch (e2) { msg = t || msg; }
+      } catch (e3) { /* ignore */ }
+      throw new Error(msg);
+    }
+    const ct = r.headers.get('content-type') || '';
+    return ct.includes('json') ? r.json() : r.text();
+  }
+
+  const JSON_OPTS = (method, body) => ({
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  const MAP = { chapters: 'chapters', scenes: 'scenes', characters: 'characters', images: 'images' };
+
+  return {
+    all(s) {
+      if (!MAP[s]) return Promise.resolve([]);
+      return call('/api/' + MAP[s]);
+    },
+
+    get(s, id) {
+      if (s === 'images') return call('/api/images/' + id);
+      if (s === 'scenes') return call('/api/scenes/' + id);
+      return Promise.resolve(null);
+    },
+
+    put(s, obj) {
+      if (s === 'scenes') return call('/api/scenes/' + obj.id, JSON_OPTS('PUT', obj));
+      if (s === 'characters') return call('/api/characters/' + obj.id, JSON_OPTS('PUT', obj));
+      return Promise.resolve(obj);
+    },
+
+    putMany(s, arr) {
+      if (s === 'chapters') return call('/api/chapters/bulk', JSON_OPTS('POST', arr));
+      if (s === 'scenes') return call('/api/scenes/bulk', JSON_OPTS('POST', arr));
+      if (s === 'characters') return call('/api/characters/bulk', JSON_OPTS('POST', arr));
+      return Promise.resolve(0);
+    },
+
+    del(s, id) {
+      if (s === 'images') return call('/api/images/' + id, { method: 'DELETE' });
+      if (s === 'characters') return call('/api/characters/' + id, { method: 'DELETE' });
+      return Promise.resolve();
+    },
+
+    clear(s) {
+      if (s === 'chapters') return call('/api/chapters', { method: 'DELETE' });
+      if (s === 'scenes') return call('/api/scenes', { method: 'DELETE' });
+      if (s === 'characters') return call('/api/characters/bulk', JSON_OPTS('POST', []));
+      return Promise.resolve();
+    },
+
+    wipeScenes() {
+      return call('/api/scenes', { method: 'DELETE' });
+    },
+
+    setMeta(k, v) {
+      return call('/api/meta/' + k, JSON_OPTS('PUT', { v }));
+    },
+
+    async getMeta(k, dflt) {
+      const r = await call('/api/meta/' + k);
+      return (r && r.v !== null && r.v !== undefined) ? r.v : dflt;
+    },
+
+    imagesForScene(sceneId) {
+      return call('/api/scenes/' + sceneId + '/images');
+    },
+
+    allImages() {
+      return call('/api/images');
+    },
+
+    exportAll() {
+      return call('/api/export');
+    },
+  };
+})();

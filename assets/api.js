@@ -1,0 +1,71 @@
+/* 后端业务接口：抽取、出图任务、设置、ComfyUI 探测 */
+const API = (() => {
+  async function call(path, opts) {
+    let r;
+    try {
+      r = await fetch(path, opts);
+    } catch (e) {
+      throw new Error('连不上本地服务，确认 run.py 那个窗口还开着');
+    }
+    if (!r.ok) {
+      let msg = 'HTTP ' + r.status;
+      try {
+        const t = await r.text();
+        try { const j = JSON.parse(t); msg = j.detail || j.error || t; } catch (e2) { msg = t || msg; }
+      } catch (e3) { /* ignore */ }
+      throw new Error(msg);
+    }
+    const ct = r.headers.get('content-type') || '';
+    return ct.includes('json') ? r.json() : r.text();
+  }
+
+  const JSON_OPTS = (method, body) => ({
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+
+  return {
+    getSettings: () => call('/api/settings'),
+    saveSettings: (s) => call('/api/settings', JSON_OPTS('PUT', s)),
+
+    extractCharacters: () => call('/api/extract/characters', JSON_OPTS('POST', {})),
+    extractScenes: (chapterId) => call('/api/extract/scenes', JSON_OPTS('POST', { chapterId })),
+
+    // 切章解析一律在后端做：粘贴的文本走 JSON，文件走 multipart
+    importText: (text) => call('/api/import/text', JSON_OPTS('POST', { text })),
+    importFile: (file) => {
+      const fd = new FormData();
+      fd.append('file', file, file.name);
+      return call('/api/import/file', { method: 'POST', body: fd });
+    },
+
+    generate: (payload) => call('/api/generate', JSON_OPTS('POST', payload)),
+    getJob: (id) => call('/api/jobs/' + id),
+    cancelJob: (id) => call('/api/jobs/' + id + '/cancel', { method: 'POST' }),
+
+    comfyPing: (url) => call('/api/comfy/ping' + (url ? '?url=' + encodeURIComponent(url) : '')),
+    defaultWorkflow: () => call('/api/default-workflow'),
+
+    uploadCharRef: async (charId, blob) => {
+      const fd = new FormData();
+      fd.append('file', blob, 'ref.png');
+      return call('/api/characters/' + charId + '/ref', { method: 'POST', body: fd });
+    },
+    clearCharRef: (charId) => call('/api/characters/' + charId + '/ref', { method: 'DELETE' }),
+    asRef: (imageId, charId) => call('/api/images/' + imageId + '/as-ref/' + charId, { method: 'POST' }),
+
+    waitJob: async (jobId, onTick, timeoutMs = 600000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < timeoutMs) {
+        const j = await call('/api/jobs/' + jobId);
+        if (onTick) onTick(j);
+        if (j.status === 'done') return j;
+        if (j.status === 'failed') throw new Error(j.error || '出图失败');
+        if (j.status === 'canceled') throw new Error('已取消');
+        await new Promise(r => setTimeout(r, 900));
+      }
+      throw new Error('等待出图超时');
+    },
+  };
+})();
