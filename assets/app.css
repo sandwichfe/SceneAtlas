@@ -537,6 +537,33 @@ mark.hl.on .hl-no { color: #fff; }
 ::-webkit-scrollbar-thumb:hover { background: #bcb3a3; background-clip: content-box; }
 ::-webkit-scrollbar-track { background: transparent; }
 
+/* ---------- 提示词台 ---------- */
+.note.err { border-left-color: var(--danger); color: #7d2b25; background: #fdf3f2; }
+#plResult { display: flex; flex-direction: column; gap: 10px; }
+.lab-card {
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2);
+  padding: 11px 13px; display: flex; flex-direction: column; gap: 7px;
+}
+.lab-card h4 {
+  margin: 0; font-size: 13px; font-weight: 600; color: var(--ink);
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+}
+.lab-card h4 .no { font-family: var(--mono); font-size: 11px; color: var(--accent); }
+.lab-chars { font-size: 11px; font-weight: 400; color: var(--muted); }
+.lab-action { margin: 0; font-size: 12px; line-height: 1.7; color: var(--ink-2); white-space: pre-wrap; }
+.lab-line { display: flex; gap: 8px; align-items: flex-start; }
+.lab-tag {
+  flex: 0 0 34px; margin-top: 2px; padding: 1px 0; text-align: center;
+  font-family: var(--mono); font-size: 10px; color: var(--accent);
+  background: var(--accent-soft); border-radius: 3px;
+}
+.lab-text {
+  flex: 1; min-width: 0; font-family: var(--mono); font-size: 11px;
+  line-height: 1.7; color: var(--ink-2); word-break: break-word;
+}
+.lab-line .mini-btn { flex: 0 0 auto; }
+.lab-card .tag { background: var(--panel); }
+
 /* ---------- responsive ---------- */
 @media (max-width: 1240px) {
   .layout { grid-template-columns: 206px minmax(0, 1fr) 0; }

@@ -767,13 +767,14 @@ async function openChapterReader() {
   const ch = APP.curChapter;
   if (!ch) { toast('先选一章', 'err'); return; }
   const ss = scenesOf(ch.id);
-  if (!ss.length) { toast('这一章还没有场景，先抽一下', 'err'); return; }
   const needAlign = ss.some(s => s.srcStart == null || s.srcEnd == null);
-  const box = openModal('原文对照 · ' + ch.title,
-    needAlign ? '<div class="note">正在把场景对回原文…</div>' : '<div class="note">读取中…</div>',
-    [{ text: '关闭', act: closeModal }], 'reader');
+  const hint = !ss.length ? '<div class="note">本章还没抽场景，先按原文通读一遍吧。</div>'
+    : needAlign ? '<div class="note">正在把场景对回原文…</div>'
+      : '<div class="note">读取中…</div>';
+  const box = openModal('原文' + (ss.length ? '对照' : '') + ' · ' + ch.title,
+    hint, [{ text: '关闭', act: closeModal }], 'reader');
   let data = { items: [] };
-  if (needAlign) {
+  if (ss.length && needAlign) {
     try {
       data = await API.alignChapter(ch.id);
     } catch (e) {
@@ -788,6 +789,17 @@ function renderReader(box, ch, scenes, data) {
   const content = ch.content || '';
   if (!content) {
     body.innerHTML = '<div class="note">没有取到本章原文，重新导入一次这本书试试。</div>';
+    return;
+  }
+  if (!scenes.length) {
+    // 还没抽场景：直接给一份干净的原文，抽完之后这里会变成逐镜对照
+    body.innerHTML = `
+      <div class="reader-sum">
+        <span>原文 ${content.length} 字</span>
+        <span>场景 0 个</span>
+        <span class="tip">抽完场景后，这段原文里会标出每个镜头对应的区间</span>
+      </div>
+      <div class="reader"><div class="reader-orig">${esc(content)}</div></div>`;
     return;
   }
   const found = new Map();
@@ -883,6 +895,117 @@ function renderReader(box, ch, scenes, data) {
   });
   markEls.forEach(mk => { mk.onclick = () => activate(mk.dataset.sid, mk); });
   if (markEls.length) activate(markEls[0].dataset.sid, markEls[0]);
+}
+
+/* ============ 提示词台（粘正文直接生成提示词，不落库） ============ */
+function withStyle(prompt) {
+  const style = (isZh() ? (APP.settings.styleZh || APP.settings.style) : APP.settings.style) || '';
+  const head = style.trim().replace(/[,，\s]+$/, '');
+  const body = String(prompt || '').trim();
+  return [head, body].filter(Boolean).join(', ');
+}
+
+async function copyText(text) {
+  const t = String(text || '').trim();
+  if (!t) { toast('这条是空的，没东西可复制', 'err'); return; }
+  try {
+    await navigator.clipboard.writeText(t);
+    toast('已复制', 'ok');
+    return;
+  } catch (e) { /* 非安全上下文走下面的兜底 */ }
+  const ta = el('textarea');
+  ta.value = t;
+  ta.style.cssText = 'position:fixed;left:-9999px;top:0;';
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand('copy');
+    toast('已复制', 'ok');
+  } catch (e2) {
+    toast('复制失败，手动选中吧', 'err');
+  }
+  ta.remove();
+}
+
+function openPromptLab() {
+  const m = openModal('生成提示词', `
+    <div class="note">粘一段小说正文，直接调模型拆镜头并写出中英出图串。这里只试写：不导入、不落库。复制出去的内容会自动拼上「设置」里的风格词，需要先填好 Base URL / 模型 / API Key。</div>
+    <div class="mfield"><label>小说原文</label>
+      <textarea id="plText" rows="7" spellcheck="false" placeholder="粘一段 500-3000 字的正文，太短模型切不出镜头"></textarea></div>
+    <div class="mrow">
+      <div class="mfield" style="flex:0 0 120px;"><label>镜头数</label>
+        <input id="plLimit" type="number" min="1" max="8" value="4"></div>
+      <div class="mfield" style="flex:0 0 auto;"><label>&nbsp;</label>
+        <button id="plFill" class="btn sm ghost" style="white-space:nowrap;">用当前章节原文</button></div>
+    </div>
+    <div id="plResult"></div>
+  `, [
+    { text: '关闭', act: closeModal },
+    { text: '生成', primary: true, act: () => run() },
+  ], 'wide');
+
+  const ta = m.querySelector('#plText');
+  const res = m.querySelector('#plResult');
+
+  m.querySelector('#plFill').onclick = () => {
+    const ch = APP.curChapter;
+    if (!ch || !ch.content) { toast('先选一章，或者直接粘贴正文', 'err'); return; }
+    ta.value = ch.content.slice(0, 3000);
+    toast(`已填入「${ch.title}」的原文`, 'ok');
+  };
+
+  async function run() {
+    const text = ta.value.trim();
+    if (!text) { toast('先粘一段正文', 'err'); return; }
+    if (!APP.settings.llm.hasKey) { toast('还没配置 AI 接口，先去设置', 'err'); openSettings(); return; }
+    const btn = m.querySelector('.modal-foot .btn.primary');
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '生成中…';
+    res.innerHTML = '<div class="note">调用中，右下角可以看到这次请求的过程 …</div>';
+    const log = watchExtractLog('__lab__', '生成提示词 · 调用过程');
+    try {
+      const out = await API.previewPrompts(text, +m.querySelector('#plLimit').value || 4);
+      renderPromptLab(res, out.items || []);
+      toast(`生成 ${out.items.length} 个镜头`, 'ok');
+    } catch (e) {
+      res.innerHTML = `<div class="note err">${esc(e.message)}</div>`;
+      toast(e.message, 'err');
+    } finally {
+      await log.stop();
+      btn.disabled = false;
+      btn.textContent = old;
+    }
+  }
+}
+
+function renderPromptLab(host, items) {
+  if (!items.length) { host.innerHTML = '<div class="note">模型没有返回可用镜头，换个模型再试</div>'; return; }
+  host.innerHTML = items.map((it, i) => {
+    const tags = [it.place, it.time, it.shot, ...(it.keyObjects || [])]
+      .filter(Boolean).map(t => `<span class="tag">${esc(t)}</span>`).join('');
+    const chars = (it.characters || []).join(' · ');
+    return `
+      <article class="lab-card">
+        <h4><span class="no">${String(i + 1).padStart(2, '0')}</span>${esc(it.title)}
+          ${chars ? `<span class="lab-chars">${esc(chars)}</span>` : ''}</h4>
+        <p class="lab-action">${esc(it.action)}</p>
+        <div class="sc-tags">${tags}</div>
+        <div class="lab-line">
+          <span class="lab-tag">中文</span>
+          <span class="lab-text">${esc(withStyle(it.promptZh) || '（模型没写这条）')}</span>
+          <button class="mini-btn" data-di="${i}" data-dk="promptZh">复制</button>
+        </div>
+        <div class="lab-line">
+          <span class="lab-tag">EN</span>
+          <span class="lab-text">${esc(withStyle(it.promptEn) || '（模型没写这条）')}</span>
+          <button class="mini-btn" data-di="${i}" data-dk="promptEn">复制</button>
+        </div>
+      </article>`;
+  }).join('');
+  host.querySelectorAll('.lab-line .mini-btn').forEach(b => {
+    b.onclick = () => copyText(withStyle(items[+b.dataset.di][b.dataset.dk]));
+  });
 }
 
 /* ============ 设置 ============ */
@@ -1176,6 +1299,7 @@ function bind() {
   $('#btnSettings').onclick = openSettings;
   $('#btnExport').onclick = exportProject;
   $('#btnExtractAll').onclick = extractAll;
+  $('#btnPromptLab').onclick = openPromptLab;
   $('#btnChapterText').onclick = openChapterReader;
   $('#btnExtractChapter').onclick = () => {
     if (!APP.curChapter) return;

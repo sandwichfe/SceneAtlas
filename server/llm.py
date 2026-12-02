@@ -568,3 +568,76 @@ async def extract_scenes(llm, chapter, character_names, progress=None):
     for i, p in patch.items():
         out[i].update(p)
     return out
+
+
+# ---------------- 独立提示词台 ----------------
+# 不导入项目、不落库：粘一段正文进来，直接拆镜头 + 写中英出图串，用来快速试模型和调提示词。
+
+LAB_SYS = """你是小说分镜师兼绘图提示词写手。输出必须是合法 JSON，不要任何解释文字。
+每个镜头的主体都是"人"：谁在做什么、和谁互动、手和身体在哪、表情如何。地点与光线只是容器，不要写成没人物的空景。
+action / promptZh / promptEn 只写摄影机拍得到的东西，禁止"意识到""想起""决心"这类心理描写。"""
+
+LAB_USER = """把下面这段小说原文拆成 {limit} 个镜头，并为每个镜头写出可以直接出图的中英提示词。
+
+原文：
+{body}
+
+输出 JSON：
+{{"scenes":[{{"title":"","place":"","time":"","characters":[],"action":"","shot":"","keyObjects":[],"promptZh":"","promptEn":""}}]}}
+
+字段要求：
+- title：4-8 字，点出这一镜里人与人的关键动作，如"抵在门边"
+- place：具体地点 + 内景/外景；time：时段与环境
+- characters：这一镜里出现的人，用原文里的称呼
+- action：80-140 字。写清谁在做什么、两个人的相对位置与朝向、距离远近、手和身体在哪、有没有接触、视线落在谁身上
+- shot：格式"景别 · 机位 · 构图"，双人互动优先关系镜头（过肩 / 双人对角）
+- keyObjects：画面里的关键道具，以及人物正在使用、触碰的东西
+- promptZh：90-140 字，逗号分隔的短语，顺序是：主体动作 + 与谁或什么互动 + 姿态朝向 + 原文里的服装与身体细节 + 关键道具 + 环境 + 光线 + 景别构图
+- promptEn：promptZh 的英文版，90-130 words，短语式，不要用 etc. 略过细节
+- 两条提示词都不写人物长相、不写 cinematic 这类风格词（风格词由前端统一拼接）、不许用"……""等""之类"省略细节
+- 每个镜头都必须写满，promptZh / promptEn 绝不允许留空"""
+
+
+async def quick_prompts(llm, text, limit=4, progress=None):
+    """一次性把一段正文拆成镜头并写出中英出图串。不碰数据库。"""
+    text = (text or '').strip()
+    if not text:
+        raise LLMError('先粘一段小说正文')
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 4
+    limit = max(1, min(limit, 8))
+
+    _note(progress, '接口 %s · 模型 %s' % (_endpoint_name(llm), llm.get('model') or '(未填)'))
+    _note(progress, '正文 %d 字，目标 %d 个镜头，单次请求等待模型返回 …' % (len(text), limit))
+    t0 = time.time()
+    raw = await chat(llm, [
+        {'role': 'system', 'content': LAB_SYS},
+        {'role': 'user', 'content': LAB_USER.format(limit=limit, body=text[:4000])},
+    ], temperature=0.5, max_tokens=4096)
+    _note(progress, '返回 %d 字，解析中（%.1fs）' % (len(raw or ''), time.time() - t0))
+    data = parse_loose(raw)
+    arr = data if isinstance(data, list) else (data.get('scenes') or data.get('items') or [])
+
+    out = []
+    for s in arr:
+        if not isinstance(s, dict):
+            continue
+        if not (s.get('action') or s.get('promptZh') or s.get('promptEn')):
+            continue
+        out.append({
+            'title': _flat_text(s.get('title')) or '镜头 %d' % (len(out) + 1),
+            'place': _flat_text(s.get('place')),
+            'time': _flat_text(s.get('time')),
+            'characters': _flat_list(s.get('characters')),
+            'action': _flat_text(s.get('action')),
+            'shot': _flat_text(s.get('shot')),
+            'keyObjects': _flat_list(s.get('keyObjects')),
+            'promptZh': _flat_text(s.get('promptZh')),
+            'promptEn': _flat_text(s.get('promptEn')),
+        })
+    _note(progress, '得到 %d 个镜头（总耗时 %.1fs）' % (len(out), time.time() - t0))
+    if not out:
+        raise LLMError('模型没有返回可用的镜头，换个模型或把正文粘长一点再试')
+    return out

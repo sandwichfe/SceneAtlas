@@ -397,7 +397,7 @@ def start_extract_log(cid):
         st['lines'].append('%s · %s' % (time.strftime('%H:%M:%S'), msg))
         if len(st['lines']) > 600:
             del st['lines'][:300]
-        print('[抽取] %s' % msg, flush=True)  # 同时打到 run.py 那个控制台窗口
+        print('[AI] %s' % msg, flush=True)  # 同时打到 run.py 那个控制台窗口
 
     return st, note
 
@@ -517,6 +517,26 @@ async def extract_prompts(req: Request):
     note('落库完成：补回 %d 个场景，总耗时 %.1fs' % (len(filled), time.time() - st['t0']))
     st['running'] = False
     return {'filled': len(filled), 'scenes': db.list_scenes(cid) if cid else db.list_scenes()}
+
+
+# 独立的提示词台：粘一段正文直接拆镜头 + 写出图串，不导入、不落库
+@app.post('/api/prompt/preview')
+async def prompt_preview(req: Request):
+    body = await req.json()
+    text = (body.get('text') or '').strip()
+    if not text:
+        raise HTTPException(400, '先把小说正文粘进来')
+    st, note = start_extract_log('__lab__')
+    try:
+        items = await llm.quick_prompts(load_settings()['llm'], text,
+                                        body.get('limit') or 4, progress=note)
+    except Exception as e:
+        note('中断：%s' % e)
+        st['running'] = False
+        raise HTTPException(400, str(e))
+    note('完成：%d 个镜头，总耗时 %.1fs' % (len(items), time.time() - st['t0']))
+    st['running'] = False
+    return {'items': items}
 
 
 # ---------------- generate / jobs ----------------
