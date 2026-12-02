@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>场景绘卷 · 小说分镜工作台</title>
-<link rel="stylesheet" href="assets/app.css?v=3">
+<link rel="stylesheet" href="assets/app.css?v=8">
 </head>
 <body>
 
@@ -17,6 +17,9 @@
   </div>
   <input id="projTitle" class="proj-title" placeholder="未命名作品" value="">
   <div class="topbar-actions">
+    <div id="langSwitch" class="lang-switch" title="最终提示词用哪种语言">
+      <button data-lang="en" class="on">EN</button><button data-lang="zh">中文</button>
+    </div>
     <button id="btnImport" class="btn">导入小说</button>
     <button id="btnExtractAll" class="btn">批量抽场景</button>
     <button id="btnChars" class="btn ghost">角色库</button>
@@ -49,6 +52,7 @@
           <div class="bar"><i></i></div>
           <span class="ptext"></span>
         </div>
+        <button id="btnChapterText" class="btn sm ghost">看原文</button>
         <button id="btnExtractChapter" class="btn sm">抽取本章场景</button>
       </div>
     </div>
@@ -83,6 +87,10 @@
         <label>画面动作</label>
         <textarea id="inspAction" data-field="action" rows="3" placeholder="看得见的画面：谁在做什么、姿态、朝向、彼此距离"></textarea>
       </div>
+      <div class="field-row">
+        <label>原文片段<span class="lab-hint">抽取时锚定的原文，用来核对</span></label>
+        <div id="inspSource" class="src-quote"></div>
+      </div>
       <div class="field-row two">
         <div>
           <label>情绪</label>
@@ -94,19 +102,26 @@
         </div>
       </div>
       <div class="field-row">
-        <label>英文出图串<span class="lab-hint">留空则只用角色卡 + 风格词</span></label>
-        <textarea id="inspPromptEn" data-field="promptEn" rows="3" placeholder="A man in a dark coat stands under the eaves..."></textarea>
+        <label>出图串 · 英文<span class="lab-hint">最终提示词切到 EN 时用它</span></label>
+        <textarea id="inspPromptEn" data-field="promptEn" rows="4" placeholder="动作 + 互动 + 服装细节 + 道具 + 环境 + 光线 + 景别构图"></textarea>
+      </div>
+      <div class="field-row">
+        <label>出图串 · 中文<span class="lab-hint">最终提示词切到中文时用它</span></label>
+        <textarea id="inspPromptZh" data-field="promptZh" rows="4" placeholder="动作 + 互动 + 服装细节 + 道具 + 环境 + 光线 + 景别构图"></textarea>
       </div>
 
       <div class="prompt-box">
         <div class="pb-head">
-          <span>最终提示词</span>
+          <span>最终提示词<span id="finalPromptLang" class="pb-lang"></span></span>
           <button id="btnOpenChar" class="mini-btn">编辑角色库</button>
         </div>
         <textarea id="finalPrompt" rows="5" spellcheck="false"></textarea>
         <div class="pb-foot">
           <span id="promptSource" class="psrc"></span>
-          <button id="btnResetPrompt" class="mini-btn">还原</button>
+          <span class="pb-acts">
+            <button id="btnFillPrompts" class="mini-btn" title="按原文细节补写本章缺失的中英出图串">补出图串</button>
+            <button id="btnResetPrompt" class="mini-btn">还原</button>
+          </span>
         </div>
       </div>
 
@@ -126,7 +141,7 @@
 
 <script src="assets/store.js?v=3"></script>
 <script src="assets/split.js?v=3"></script>
-<script src="assets/api.js?v=5"></script>
-<script src="assets/app.js?v=6"></script>
+<script src="assets/api.js?v=8"></script>
+<script src="assets/app.js?v=13"></script>
 </body>
 </html>

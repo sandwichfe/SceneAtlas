@@ -2,6 +2,8 @@
 import asyncio
 import json
 import re
+import time
+import urllib.parse
 import uuid
 
 import httpx
@@ -42,16 +44,110 @@ async def ping(url):
         return r.json()
 
 
-async def models(url):
-    async with httpx.AsyncClient(timeout=15) as cli:
-        r = await cli.get(_base(url) + '/object_info/CheckpointLoaderSimple')
+# 分组 -> (目录名, 节点名, 输入字段)，用来兼容没有 /models/{folder} 的老版本
+MODEL_GROUPS = (
+    ('checkpoints', 'checkpoints', 'CheckpointLoaderSimple', 'ckpt_name'),
+    ('unet', 'diffusion_models', 'UNETLoader', 'unet_name'),
+    ('clip', 'text_encoders', 'CLIPLoader', 'clip_name'),
+    ('vae', 'vae', 'VAELoader', 'vae_name'),
+)
+
+
+async def _folder_models(cli, base, folder):
+    """优先用 /models/{folder}（轻量）；接口不存在时返回 None 交给 object_info 兜底。"""
+    try:
+        r = await cli.get(base + '/models/' + folder)
+    except Exception:
+        return None
+    if r.status_code != 200:
+        return None
+    try:
+        d = r.json()
+    except Exception:
+        return None
+    if not isinstance(d, list):
+        return None
+    return [x for x in d if isinstance(x, str)]
+
+
+async def _object_info_models(base, node, field):
+    async with httpx.AsyncClient(timeout=20) as cli:
+        r = await cli.get(base + '/object_info/' + node)
         r.raise_for_status()
         d = r.json()
     try:
-        arr = d['CheckpointLoaderSimple']['input']['required']['ckpt_name'][0]
-        return arr if isinstance(arr, list) else []
+        arr = d[node]['input']['required'][field][0]
     except Exception:
         return []
+    return [x for x in arr if isinstance(x, str)] if isinstance(arr, list) else []
+
+
+async def models(url):
+    """返回 {'checkpoints': [...], 'unet': [...], 'clip': [...], 'vae': [...]}
+
+    checkpoints 目录存的是整合包，unet 对应 diffusion_models（分离式 UNET），
+    clip 对应 text_encoders，vae 对应 vae。单个目录失败不影响其他目录。
+    """
+    base = _base(url)
+    out = {}
+    async with httpx.AsyncClient(timeout=20) as cli:
+        for key, folder, node, field in MODEL_GROUPS:
+            got = await _folder_models(cli, base, folder)
+            if got is None:
+                try:
+                    got = await _object_info_models(base, node, field)
+                except Exception:
+                    got = []
+            out[key] = got or []
+    return out
+
+
+async def workflows(url):
+    """列出 ComfyUI 用户目录下 workflows/ 里保存的工作流。"""
+    async with httpx.AsyncClient(timeout=20) as cli:
+        r = await cli.get(_base(url) + '/userdata', params={
+            'dir': 'workflows', 'recurse': 'true', 'split': 'false', 'full_info': 'true',
+        })
+        r.raise_for_status()
+        items = r.json()
+    out = []
+    for it in items if isinstance(items, list) else []:
+        path = (it or {}).get('path') if isinstance(it, dict) else None
+        if not path or not path.lower().endswith('.json'):
+            continue
+        name = path.split('/')[-1].rsplit('.json', 1)[0]
+        out.append({'path': path, 'name': name,
+                    'size': it.get('size'), 'modified': it.get('modified')})
+    # 备份目录排后面，其余按名字排
+    out.sort(key=lambda x: (x['path'].startswith('_'), x['path'].lower()))
+    return out
+
+
+async def read_workflow(url, path):
+    """读单个工作流 json。aiohttp 的 {file} 只匹配单段路径，斜杠要编码成 %2F。"""
+    q = urllib.parse.quote(path, safe='')
+    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as cli:
+        r = await cli.get(_base(url) + '/userdata/workflows%2F' + q)
+        r.raise_for_status()
+        return r.json()
+
+
+_OBJECT_INFO_CACHE = {}
+
+
+async def object_info(url, ttl=300):
+    """整份节点定义（几 MB），按地址缓存几分钟，避免每次转换都拉。"""
+    base = _base(url)
+    now = time.time()
+    hit = _OBJECT_INFO_CACHE.get(base)
+    if hit and now - hit[0] < ttl:
+        return hit[1]
+    async with httpx.AsyncClient(timeout=90) as cli:
+        r = await cli.get(base + '/object_info')
+        r.raise_for_status()
+        data = r.json()
+    _OBJECT_INFO_CACHE[base] = (now, data)
+    return data
 
 
 async def upload_image(url, data: bytes, filename: str) -> str:
@@ -86,7 +182,9 @@ def _normalize(o):
     if isinstance(o, dict):
         out = {}
         for k, v in o.items():
-            if isinstance(v, str) and re.fullmatch(r'-?\d+(\.\d+)?', v) and k not in ('ckpt_name', 'text'):
+            # 模型文件名 / 提示词一律保持字符串，别被当成数字
+            keep_str = k in ('text', 'filename_prefix', 'prefix') or k.endswith('_name')
+            if isinstance(v, str) and not keep_str and re.fullmatch(r'-?\d+(\.\d+)?', v):
                 out[k] = float(v) if '.' in v else int(v)
             else:
                 out[k] = _normalize(v)

@@ -75,7 +75,21 @@ button { cursor: pointer; }
 }
 .proj-title:hover { border-color: var(--line); }
 .proj-title:focus { outline: none; border-color: var(--line-2); background: var(--panel-2); }
-.topbar-actions { margin-left: auto; display: flex; gap: 8px; }
+.topbar-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+
+/* 出图串语言切换：只影响最终提示词的拼装与展示，两份串都存着 */
+.lang-switch {
+  display: inline-flex; align-items: center;
+  border: 1px solid var(--line-2); border-radius: 7px; overflow: hidden;
+  background: var(--panel-2);
+}
+.lang-switch button {
+  border: none; background: transparent; color: var(--ink-2);
+  font-size: 11.5px; padding: 5px 10px; letter-spacing: .4px;
+  white-space: nowrap; transition: .12s;
+}
+.lang-switch button:hover { background: var(--panel); }
+.lang-switch button.on { background: var(--ink); color: #fdfbf6; }
 
 .btn {
   border: 1px solid var(--line-2);
@@ -197,7 +211,7 @@ button { cursor: pointer; }
 .sc-title { font-size: 13px; font-weight: 600; margin: 0; display: flex; align-items: baseline; gap: 6px; }
 .sc-title .no { font-family: var(--mono); font-size: 11px; color: var(--accent); font-weight: 500; }
 .sc-action { font-size: 12px; color: var(--ink-2); line-height: 1.5; margin: 0;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .sc-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
 .tag {
   font-size: 10.5px; padding: 1px 6px; border-radius: 4px;
@@ -285,7 +299,13 @@ textarea { font-size: 12.5px; }
   font-size: 11px; color: var(--muted); font-weight: 500; letter-spacing: .3px;
 }
 .pb-foot { font-weight: 400; }
+.pb-acts { display: flex; align-items: center; gap: 6px; }
 .psrc { font-family: var(--mono); font-size: 10.5px; }
+.pb-lang {
+  margin-left: 5px; padding: 1px 5px; border-radius: 4px;
+  background: var(--accent-soft); color: var(--accent);
+  font-family: var(--mono); font-size: 10px; letter-spacing: 0;
+}
 .mini-btn {
   border: none; background: transparent; color: var(--accent);
   font-size: 11px; padding: 2px 4px; border-radius: 4px;
@@ -323,6 +343,55 @@ textarea { font-size: 12.5px; }
   border: 1px solid var(--line);
 }
 .modal.wide { max-width: 860px; }
+/* 原文对照：用绝对定位撑出固定盒子，避免 modal 的 flex 链条塌掉 */
+.modal.reader {
+  position: absolute; top: 3vh; left: 50%; transform: translateX(-50%);
+  width: 94vw; max-width: 1240px; height: 90vh; max-height: 90vh;
+  display: flex; flex-direction: column;
+}
+.modal.reader .modal-head { flex: 0 0 auto; }
+.modal.reader .modal-foot { flex: 0 0 auto; }
+.modal.reader .modal-body {
+  flex: 1 1 auto; min-height: 0; padding: 0; gap: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.reader-sum {
+  flex: 0 0 auto;
+  padding: 9px 18px; border-bottom: 1px solid var(--line);
+  background: var(--panel-2); font-size: 11.5px; color: var(--muted);
+  display: flex; gap: 14px; align-items: center; flex-wrap: wrap;
+}
+.reader-sum .warn { color: var(--danger); }
+.reader-sum .tip { margin-left: auto; font-size: 11px; }
+.reader { flex: 1 1 auto; min-height: 0; display: flex; }
+.reader-orig {
+  flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto;
+  padding: 18px 22px 64px; background: var(--panel);
+  font-size: 13.5px; line-height: 2.05; white-space: pre-wrap;
+  color: var(--ink-2); word-break: break-word;
+}
+.reader-orig .band { background: rgba(138,90,43,.085); border-radius: 4px; box-shadow: inset 2px 0 0 rgba(138,90,43,.35); }
+mark.hl {
+  background: rgba(138,90,43,.16); color: inherit; border-radius: 3px;
+  padding: 1px 0; box-shadow: inset 0 -1px 0 rgba(138,90,43,.45); cursor: pointer;
+}
+mark.hl.on { background: var(--accent); color: #fff; box-shadow: none; }
+mark.hl .hl-no {
+  font-family: var(--mono); font-size: 9.5px; vertical-align: super;
+  color: var(--accent); margin: 0 2px 0 1px;
+}
+mark.hl.on .hl-no { color: #fff; }
+.reader-side { flex: 0 0 320px; min-height: 0; overflow-y: auto; background: var(--panel-2); border-left: 1px solid var(--line); }
+.reader-row {
+  display: flex; gap: 8px; padding: 9px 12px; cursor: pointer;
+  border-bottom: 1px solid var(--line);
+}
+.reader-row:hover { background: var(--panel); }
+.reader-row.on { background: var(--accent-soft); }
+.reader-row .no { font-family: var(--mono); font-size: 11px; color: var(--accent); flex: 0 0 18px; padding-top: 1px; }
+.reader-row .tx { min-width: 0; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+.reader-row .tx b { display: block; font-size: 12.5px; font-weight: 600; color: var(--ink); margin-bottom: 2px; }
+.reader-row.miss .tx b { color: var(--danger); }
 .modal-head {
   padding: 15px 18px; border-bottom: 1px solid var(--line);
   display: flex; align-items: center; justify-content: space-between;
@@ -394,6 +463,7 @@ textarea { font-size: 12.5px; }
 }
 .char-row textarea { resize: vertical; }
 .cr-en { font-family: var(--mono); font-size: 11px !important; }
+.cr-zh { font-size: 11.5px !important; }
 .char-ref {
   height: 74px; border-radius: 6px; border: 1px dashed var(--line-2);
   display: flex; align-items: center; justify-content: center;
@@ -405,6 +475,12 @@ textarea { font-size: 12.5px; }
 .char-desc { font-size: 11.5px; color: var(--ink-2); line-height: 1.5;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .char-actions { display: flex; gap: 4px; margin-top: auto; }
+
+.src-quote {
+  font-size: 11.5px; line-height: 1.7; color: var(--muted); white-space: pre-wrap;
+  background: var(--panel-2); border-left: 2px solid var(--line-2);
+  border-radius: 4px; padding: 6px 9px; max-height: 132px; overflow-y: auto;
+}
 
 /* ---------- toast ---------- */
 .toast-root {

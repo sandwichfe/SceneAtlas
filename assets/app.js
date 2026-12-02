@@ -10,6 +10,7 @@ const APP = {
   urlCache: new Map(),
   latestImg: new Map(),
   busy: false,
+  lang: 'en',   // 最终提示词用英文还是中文（中英出图串都存着，只影响拼装与展示）
 };
 
 const $ = s => document.querySelector(s);
@@ -34,6 +35,7 @@ function toast(msg, kind) {
 const DEFAULT_SETTINGS = () => ({
   llm: { baseUrl: '', apiKey: '', model: '', hasKey: false },
   style: '',
+  styleZh: '',
   image: {
     provider: 'comfyui',
     comfyUrl: 'http://127.0.0.1:8188',
@@ -52,6 +54,8 @@ const DEFAULT_SETTINGS = () => ({
 
 /* ============ 启动 ============ */
 async function boot() {
+  APP.lang = localStorage.getItem('sceneatlas.lang') === 'zh' ? 'zh' : 'en';
+  syncLangSwitch();
   try {
     APP.settings = await API.getSettings();
   } catch (e) {
@@ -189,19 +193,54 @@ function resolveChars(names) {
     .filter(Boolean);
 }
 
+function isZh() { return APP.lang === 'zh'; }
+
+/* 场景 / 角色都存了中英两份出图串，按当前语言取用 */
+function scenePrompt(s) { return isZh() ? (s.promptZh || '') : (s.promptEn || ''); }
+function charPrompt(c) { return isZh() ? (c.promptZh || '') : (c.promptEn || ''); }
+
 function composePrompt(scene) {
   if (!scene) return '';
   if (scene.promptOverride && scene.promptOverride.trim()) return scene.promptOverride.trim();
+  const zh = isZh();
+  const trimTail = t => t.trim().replace(/[,，\s]+$/, '');
   const parts = [];
-  if (APP.settings.style) parts.push(APP.settings.style.trim().replace(/[,\s]+$/, ''));
-  resolveChars(scene.characters).forEach(c => { if (c.promptEn) parts.push(c.promptEn.trim().replace(/[,\s]+$/, '')); });
-  if (scene.promptEn) parts.push(scene.promptEn.trim().replace(/[,\s]+$/, ''));
+  const style = zh ? (APP.settings.styleZh || APP.settings.style) : APP.settings.style;
+  if (style) parts.push(trimTail(style));
+  resolveChars(scene.characters).forEach(c => {
+    const t = charPrompt(c);
+    if (t) parts.push(trimTail(t));
+  });
+  const own = scenePrompt(scene);
+  if (own) parts.push(trimTail(own));
   else {
-    if (scene.action) parts.push(scene.action);
-    if (scene.place) parts.push('location: ' + scene.place);
-    if (scene.time) parts.push('time: ' + scene.time);
+    // 兜底：手上有的画面信息全拼上，别只剩一句概括
+    const objs = (scene.keyObjects || []).filter(Boolean);
+    if (scene.action) parts.push(trimTail(scene.action));
+    if (objs.length) parts.push((zh ? '道具：' : 'props: ') + objs.join(zh ? '、' : ', '));
+    if (scene.shot) parts.push(trimTail(scene.shot));
+    if (scene.place) parts.push((zh ? '地点：' : 'location: ') + scene.place);
+    if (scene.time) parts.push((zh ? '时间：' : 'time: ') + scene.time);
   }
-  return parts.filter(Boolean).join(', ');
+  return parts.filter(Boolean).join(zh ? '，' : ', ');
+}
+
+function syncLangSwitch() {
+  $$('#langSwitch button').forEach(b => b.classList.toggle('on', b.dataset.lang === APP.lang));
+  const tag = $('#finalPromptLang');
+  if (tag) tag.textContent = isZh() ? '中文' : 'EN';
+}
+
+function setLang(lang) {
+  APP.lang = lang === 'zh' ? 'zh' : 'en';
+  localStorage.setItem('sceneatlas.lang', APP.lang);
+  syncLangSwitch();
+  if (APP.curScene) {
+    $('#finalPrompt').value = composePrompt(APP.curScene);
+    renderInspector();
+  }
+  const m = $('#charList') && $('#charList').closest('.modal');
+  if (m) renderCharList(m);
 }
 
 function renderInspector() {
@@ -222,9 +261,11 @@ function renderInspector() {
   $('#inspPlace').value = s.place || '';
   $('#inspTime').value = s.time || '';
   $('#inspAction').value = s.action || '';
+  $('#inspSource').textContent = s.source || '（这一镜没有记录原文片段，重新抽一次就会带上）';
   $('#inspMood').value = s.mood || '';
   $('#inspShot').value = s.shot || '';
   $('#inspPromptEn').value = s.promptEn || '';
+  $('#inspPromptZh').value = s.promptZh || '';
 
   const chips = $('#inspChars');
   chips.innerHTML = '';
@@ -246,12 +287,17 @@ function renderInspector() {
 
   const fp = $('#finalPrompt');
   if (document.activeElement !== fp) fp.value = composePrompt(s);
+  const zh = isZh();
   $('#promptSource').textContent = (s.promptOverride && s.promptOverride.trim())
     ? '手动覆盖'
-    : (s.promptEn ? '风格 + 角色卡 + 场景' : '缺少英文串 · 回落中文');
+    : (scenePrompt(s)
+      ? (zh ? '中文 · 风格 + 角色卡 + 场景' : '英文 · 风格 + 角色卡 + 场景')
+      : (zh ? '缺少中文出图串 · 已用动作/道具/镜头兜底，点「补出图串」'
+        : '缺少英文出图串 · 已用动作/道具/镜头兜底，点「补出图串」'));
 
   $('#btnGenerate').disabled = APP.busy;
   $('#btnGenerateAll').disabled = APP.busy;
+  $('#btnFillPrompts').disabled = APP.busy;
   renderImages(s);
 }
 
@@ -447,6 +493,43 @@ async function extractAll() {
   toast(`完成：${ok} 章成功${fail ? '，' + fail + ' 章失败' : ''}`, 'ok');
 }
 
+/* ============ 补写出图串 ============ */
+async function fillScenePrompts() {
+  const ch = APP.curChapter;
+  if (!ch) { toast('先选一个章节', 'err'); return; }
+  if (APP.busy) return;
+  if (!APP.settings.llm.hasKey) { toast('还没配置 AI 接口，先去设置', 'err'); openSettings(); return; }
+  const btn = $('#btnFillPrompts');
+  const label = btn.textContent;
+  const apply = res => {
+    APP.scenes = APP.scenes.filter(x => x.chapterId !== ch.id).concat(res.scenes || []);
+    const cur = APP.curScene;
+    APP.curScene = cur ? (APP.scenes.find(x => x.id === cur.id) || null) : null;
+    render();
+  };
+  APP.busy = true;
+  btn.disabled = true;
+  btn.textContent = '补写中…';
+  try {
+    const res = await API.fillPrompts(ch.id, false);
+    apply(res);
+    if (res.filled) {
+      toast(`按原文补写了 ${res.filled} 个场景的出图串`, 'ok');
+    } else if (confirm('本章没有缺失的出图串。要按原文细节把中英出图串全部重写一遍吗？')) {
+      btn.textContent = '重写中…';
+      const again = await API.fillPrompts(ch.id, true);
+      apply(again);
+      toast(`重写了 ${again.filled} 个场景的出图串`, 'ok');
+    }
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    APP.busy = false;
+    btn.textContent = label;
+    render();
+  }
+}
+
 /* ============ 出图 ============ */
 async function generateScene(scene, opts = {}) {
   const prompt = composePrompt(scene);
@@ -503,7 +586,7 @@ function openCharacters() {
 
   const body = m.querySelector('.modal-body');
   body.innerHTML = `
-    <div class="note">角色卡是跨图一致性的核心。<b>英文外观串（promptEn）会原样拼进每一条提示词</b>，所以定稿后就别再改。参考图用于 ComfyUI 的图生图 / IPAdapter，前提是 workflow 里有 <code>{{ref_image}}</code> 占位符。</div>
+    <div class="note">角色卡是跨图一致性的核心。<b>外观串会原样拼进每一条提示词</b>：顶栏切到 EN 用英文串，切到「中文」用中文串，两份都留着互不覆盖。所以定稿后就别再改。参考图用于 ComfyUI 的图生图 / IPAdapter，前提是 workflow 里有 <code>{{ref_image}}</code> 占位符。</div>
     <div id="charList"></div>
   `;
   renderCharList(m);
@@ -535,7 +618,8 @@ function renderCharList(m) {
           <button class="mini-btn cr-del" data-del>删除</button>
         </div>
         <textarea data-f="description" rows="2" placeholder="中文外观描述（给人看）">${esc(c.description)}</textarea>
-        <textarea class="cr-en" data-f="promptEn" rows="2" placeholder="英文外观串（给模型，固定不变）">${esc(c.promptEn)}</textarea>
+        <textarea class="cr-en" data-f="promptEn" rows="2" placeholder="英文外观串（EN 模式拼进提示词）">${esc(c.promptEn)}</textarea>
+        <textarea class="cr-zh" data-f="promptZh" rows="2" placeholder="中文外观串（中文模式拼进提示词）">${esc(c.promptZh)}</textarea>
       </div>`;
     list.appendChild(row);
 
@@ -597,7 +681,7 @@ function renderCharList(m) {
 }
 
 async function addChar() {
-  const c = { id: uid('c'), name: '新角色', role: '配角', appearance: '', wardrobe: '', props: [], description: '', promptEn: '' };
+  const c = { id: uid('c'), name: '新角色', role: '配角', appearance: '', wardrobe: '', props: [], description: '', promptEn: '', promptZh: '' };
   try {
     const saved = await Store.put('characters', c);
     await reloadChars();
@@ -626,6 +710,129 @@ async function autoChars(m) {
   }
 }
 
+/* ============ 原文对照 ============ */
+async function openChapterReader() {
+  const ch = APP.curChapter;
+  if (!ch) { toast('先选一章', 'err'); return; }
+  const ss = scenesOf(ch.id);
+  if (!ss.length) { toast('这一章还没有场景，先抽一下', 'err'); return; }
+  const needAlign = ss.some(s => s.srcStart == null || s.srcEnd == null);
+  const box = openModal('原文对照 · ' + ch.title,
+    needAlign ? '<div class="note">正在把场景对回原文…</div>' : '<div class="note">读取中…</div>',
+    [{ text: '关闭', act: closeModal }], 'reader');
+  let data = { items: [] };
+  if (needAlign) {
+    try {
+      data = await API.alignChapter(ch.id);
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  }
+  renderReader(box, ch, ss, data);
+}
+
+function renderReader(box, ch, scenes, data) {
+  const body = box.querySelector('.modal-body');
+  const content = ch.content || '';
+  if (!content) {
+    body.innerHTML = '<div class="note">没有取到本章原文，重新导入一次这本书试试。</div>';
+    return;
+  }
+  const found = new Map();
+  (data.items || []).forEach(it => { if (it.start != null) found.set(it.sceneId, it); });
+  // 抽取时记下的原文区间最准，优先用它（覆盖模糊对齐的结果）
+  scenes.forEach(s => {
+    if (s.srcStart != null && s.srcEnd != null && s.srcEnd > s.srcStart) {
+      found.set(s.id, { start: s.srcStart, end: s.srcEnd, source: 'exact', ratio: 1 });
+    }
+  });
+
+  const hits = scenes.map((s, i) => ({ s, no: i + 1, a: found.get(s.id) }))
+    .filter(x => x.a)
+    .sort((p, q) => p.a.start - q.a.start);
+  const misses = scenes.map((s, i) => ({ s, no: i + 1 })).filter(x => !found.has(x.s.id));
+
+  const lineStart = pos => {
+    const i = content.lastIndexOf('\n', Math.max(0, pos - 1));
+    return i < 0 ? 0 : i + 1;
+  };
+
+  // 场景归属区：从本场景锚点所在行开头，到下一个锚点所在行开头
+  const bandStart = [];
+  hits.forEach((x, k) => {
+    if (k === 0) { bandStart.push(0); return; }
+    const prev = bandStart[k - 1];
+    const line = lineStart(x.a.start);
+    bandStart.push(Math.min(Math.max(line, prev), x.a.start));
+  });
+  const bandEnd = hits.map((x, k) => {
+    const next = k + 1 < hits.length ? bandStart[k + 1] : content.length;
+    return Math.max(next, Math.min(x.a.end, content.length));
+  });
+
+  let html = '';
+  let pos = 0;
+  hits.forEach((x, k) => {
+    const bStart = Math.max(pos, bandStart[k]);
+    const bEnd = Math.max(bStart, bandEnd[k]);
+    if (bStart > pos) html += esc(content.slice(pos, bStart));
+    const mid = content.slice(bStart, bEnd);
+    const ms = Math.max(0, Math.min(x.a.start - bStart, mid.length));
+    const me = Math.max(ms, Math.min(x.a.end - bStart, mid.length));
+    html += `<span class="band" data-sid="${x.s.id}">`
+      + esc(mid.slice(0, ms))
+      + `<mark class="hl" data-sid="${x.s.id}"><span class="hl-no">${x.no}</span>${esc(mid.slice(ms, me))}</mark>`
+      + esc(mid.slice(me))
+      + '</span>';
+    pos = bEnd;
+  });
+  if (pos < content.length) html += esc(content.slice(pos));
+
+  const rows = hits.map(x => `
+    <div class="reader-row" data-sid="${x.s.id}">
+      <span class="no">${String(x.no).padStart(2, '0')}</span>
+      <span class="tx"><b>${esc(x.s.title)}</b>${esc(x.s.place || '')}${x.s.time ? ' · ' + esc(x.s.time) : ''}</span>
+    </div>`).join('') + misses.map(x => `
+    <div class="reader-row miss" data-sid="${x.s.id}">
+      <span class="no">${String(x.no).padStart(2, '0')}</span>
+      <span class="tx"><b>${esc(x.s.title)}</b>原文里没定位到（可能被改写）</span>
+    </div>`).join('');
+
+  body.innerHTML = `
+    <div class="reader-sum">
+      <span>原文 ${content.length} 字</span>
+      <span>场景 ${scenes.length} 个</span>
+      <span>已定位 ${hits.length} 个</span>
+      ${misses.length ? `<span class="warn">未定位 ${misses.length} 个</span>` : ''}
+      <span class="tip">浅色底纹＝该场景对应的原文范围，深色＋编号＝定位到的原句</span>
+    </div>
+    <div class="reader">
+      <div class="reader-orig">${html}</div>
+      <div class="reader-side">${rows}</div>
+    </div>`;
+
+  const rowEls = [...body.querySelectorAll('.reader-row')];
+  const markEls = [...body.querySelectorAll('mark.hl')];
+  const activate = (sid, from) => {
+    body.querySelectorAll('.on').forEach(e => e.classList.remove('on'));
+    const mark = markEls.find(m => m.dataset.sid === sid);
+    const row = rowEls.find(r => r.dataset.sid === sid);
+    if (row) row.classList.add('on');
+    if (mark) {
+      mark.classList.add('on');
+      if (from !== mark) mark.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  };
+  rowEls.forEach(r => {
+    r.onclick = () => {
+      if (!found.has(r.dataset.sid)) { toast('这一镜没有在原文里定位到'); return; }
+      activate(r.dataset.sid, r);
+    };
+  });
+  markEls.forEach(mk => { mk.onclick = () => activate(mk.dataset.sid, mk); });
+  if (markEls.length) activate(markEls[0].dataset.sid, markEls[0]);
+}
+
 /* ============ 设置 ============ */
 function openSettings() {
   const s = APP.settings;
@@ -640,8 +847,10 @@ function openSettings() {
     <div class="mfield"><label>API Key</label><input id="setKey" type="password" value="" placeholder="${s.llm.hasKey ? '已保存 · 留空则不修改' : 'sk-...'}"></div>
 
     <div class="sect-title">全局风格词</div>
-    <div class="mfield"><label>会拼在每条提示词最前面，一本书只改一次</label>
+    <div class="mfield"><label>英文风格词 · 会拼在每条英文提示词最前面，一本书只改一次</label>
       <textarea id="setStyle" rows="2">${esc(s.style)}</textarea></div>
+    <div class="mfield"><label>中文风格词 · 切到中文模式时用；留空则沿用上面那份英文风格词</label>
+      <textarea id="setStyleZh" rows="2">${esc(s.styleZh || '')}</textarea></div>
 
     <div class="sect-title">出图后端</div>
     <div class="mrow">
@@ -653,11 +862,12 @@ function openSettings() {
       </div>
       <div class="mfield"><label>ComfyUI 地址</label><input id="setComfy" value="${esc(s.image.comfyUrl)}"></div>
     </div>
-    <div class="note">出图请求由后端代发，不再需要给 ComfyUI 加 CORS 参数，正常启动即可。点「测试连接」会顺便把 checkpoint 列表拉下来。</div>
+    <div class="note">出图请求由后端代发，不再需要给 ComfyUI 加 CORS 参数，正常启动即可。点「测试连接」会把 ComfyUI 里所有模型（checkpoints / diffusion_models / text_encoders / vae）拉成下拉，按目录分组标注。</div>
     <div class="mrow">
-      <div class="mfield"><label>Checkpoint</label><input id="setCkpt" value="${esc(s.image.ckpt)}" list="ckptList" placeholder="sd_xl_base_1.0.safetensors"><datalist id="ckptList"></datalist></div>
+      <div class="mfield"><label>Checkpoint / UNET</label><input id="setCkpt" value="${esc(s.image.ckpt)}" list="ckptList" placeholder="sd_xl_base_1.0.safetensors"><datalist id="ckptList"></datalist></div>
       <div class="mfield" style="flex:0 0 118px;"><label>&nbsp;</label><button class="btn sm" id="btnPingComfy" style="white-space:nowrap;">测试连接</button></div>
     </div>
+    <div class="note" id="ckptNote"></div>
     <div class="mrow">
       <div class="mfield"><label>宽</label><input id="setW" type="number" value="${s.image.width}"></div>
       <div class="mfield"><label>高</label><input id="setH" type="number" value="${s.image.height}"></div>
@@ -669,6 +879,15 @@ function openSettings() {
       <div class="mfield"><label>调度器</label><input id="setScheduler" value="${esc(s.image.scheduler)}"></div>
     </div>
     <div class="mfield"><label>负向提示词</label><textarea id="setNeg" rows="2">${esc(s.image.negative)}</textarea></div>
+
+    <div class="sect-title">从 ComfyUI 拉取工作流</div>
+    <div class="note">读 ComfyUI 里「工作流」保存的 JSON（画布格式也行），后端会当场转成 API 格式，并把模型 / 种子 / 正负提示词 / 分辨率换成占位符，出图时用这里的设置填值。</div>
+    <div class="mrow">
+      <div class="mfield"><label>工作流</label><select id="wfPick"><option value="">先点「刷新列表」</option></select></div>
+      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm" id="btnWfList" style="white-space:nowrap;">刷新列表</button></div>
+      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm primary" id="btnWfLoad" style="white-space:nowrap;">载入模板</button></div>
+    </div>
+    <div class="note" id="wfNote"></div>
 
     <div class="sect-title">Workflow 模板</div>
     <div class="note">ComfyUI 的 API 格式 JSON，用占位符标记要替换的位置：<code>{{prompt}}</code> <code>{{negative}}</code> <code>{{seed}}</code> <code>{{steps}}</code> <code>{{cfg}}</code> <code>{{width}}</code> <code>{{height}}</code> <code>{{ckpt}}</code> <code>{{prefix}}</code> <code>{{ref_image}}</code>。<br>要融合参考图，就把模板换成带 LoadImage / IPAdapter 的版本，并在 LoadImage 节点的 image 字段写 <code>{{ref_image}}</code>。</div>
@@ -693,6 +912,7 @@ function openSettings() {
       s.llm.model = m.querySelector('#setModel').value.trim();
       s.llm.apiKey = m.querySelector('#setKey').value.trim();
       s.style = m.querySelector('#setStyle').value.trim();
+      s.styleZh = m.querySelector('#setStyleZh').value.trim();
       s.image.provider = m.querySelector('#setProv').value;
       s.image.comfyUrl = m.querySelector('#setComfy').value.trim();
       s.image.ckpt = m.querySelector('#setCkpt').value.trim();
@@ -745,22 +965,103 @@ function openSettings() {
     }
   };
   m.querySelector('#btnPingComfy').onclick = async (e) => {
-    e.target.disabled = true;
-    e.target.textContent = '连接中…';
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = '连接中…';
     try {
       const url = m.querySelector('#setComfy').value.trim();
       const res = await API.comfyPing(url);
       if (!res.ok) throw new Error(res.error || '连接失败');
-      const ck = res.models || [];
-      const dl = m.querySelector('#ckptList');
-      dl.innerHTML = ck.map(x => `<option value="${esc(x)}">`).join('');
-      if (ck.length && !m.querySelector('#setCkpt').value) m.querySelector('#setCkpt').value = ck[0];
-      toast(`连接成功，拉到 ${ck.length} 个模型`, 'ok');
+      // 服务端按目录分组返回，这里合成一个下拉，选项上标出所属目录
+      const groups = res.groups || {};
+      const order = ['checkpoints', 'unet', 'clip', 'vae'];
+      const label = { checkpoints: 'checkpoints', unet: 'diffusion_models', clip: 'text_encoders', vae: 'vae' };
+      const all = [];
+      order.forEach(k => (groups[k] || []).forEach(n => { if (all.indexOf(n) < 0) all.push(n); }));
+      m.querySelector('#ckptList').innerHTML = order.map(k => (groups[k] || [])
+        .map(n => `<option value="${esc(n)}" label="${label[k]} · ${esc(n)}">`).join('')).join('');
+      const counts = order.map(k => `${label[k]} ${(groups[k] || []).length}`).join(' · ');
+      m.querySelector('#ckptNote').textContent = counts + (res.note ? '。' + res.note : '');
+      const box = m.querySelector('#setCkpt');
+      const cps = groups.checkpoints || [];
+      if (!box.value && cps.length) box.value = cps[0];
+      if (box.value && cps.indexOf(box.value) < 0) {
+        toast(`共 ${all.length} 个模型；但「${box.value}」不在 checkpoints 里，当前默认模板提交会失败`, 'err');
+      } else if (all.length) {
+        toast(`连接成功，共 ${all.length} 个模型，点模型框可下拉选择`, 'ok');
+      } else {
+        toast('连接成功，但 ComfyUI 没有找到任何模型文件', 'err');
+      }
     } catch (err) {
       toast(err.message, 'err');
     } finally {
-      e.target.disabled = false;
-      e.target.textContent = '测试连接';
+      btn.disabled = false;
+      btn.textContent = '测试连接';
+    }
+  };
+  // 拉 ComfyUI 里保存的工作流，转成 API 格式塞进模板
+  const wfPick = m.querySelector('#wfPick');
+  const wfNote = m.querySelector('#wfNote');
+  m.querySelector('#btnWfList').onclick = async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = '读取中…';
+    try {
+      const url = m.querySelector('#setComfy').value.trim();
+      const res = await API.comfyWorkflows(url);
+      if (!res.ok) throw new Error(res.error || '读取失败');
+      const items = res.items || [];
+      wfPick.innerHTML = items.length
+        ? items.map(x => `<option value="${esc(x.path)}">${esc(x.name)}</option>`).join('')
+        : '<option value="">ComfyUI 里没有保存的工作流</option>';
+      wfNote.textContent = items.length
+        ? `共 ${items.length} 个工作流，选中后点「载入模板」`
+        : '没读到工作流：先在 ComfyUI 里点保存，工作流会存到 user/default/workflows。';
+      toast(items.length ? `读到 ${items.length} 个工作流` : '没有找到工作流', items.length ? 'ok' : 'err');
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '刷新列表';
+    }
+  };
+  m.querySelector('#btnWfLoad').onclick = async (e) => {
+    const btn = e.target;
+    const path = wfPick.value;
+    if (!path) { toast('先选一个工作流', 'err'); return; }
+    btn.disabled = true;
+    btn.textContent = '转换中…';
+    try {
+      const url = m.querySelector('#setComfy').value.trim();
+      const res = await API.comfyPullWorkflow({ url, path });
+      m.querySelector('#setWf').value = res.workflow;
+      // 把工作流里的实际参数回填到表单，否则表单还是旧值，看起来像没生效
+      const d = res.defaults || {};
+      const put = (sel, v) => {
+        if (v === undefined || v === null || v === '') return;
+        const box = m.querySelector(sel);
+        if (box) box.value = v;
+      };
+      put('#setCkpt', d.ckpt);
+      put('#setSteps', d.steps);
+      put('#setCfg', d.cfg);
+      put('#setSampler', d.sampler);
+      put('#setScheduler', d.scheduler);
+      put('#setW', d.width);
+      put('#setH', d.height);
+      const filled = [d.ckpt && '模型', d.steps !== undefined && '步数', d.cfg !== undefined && 'CFG',
+        d.sampler && '采样器', d.scheduler && '调度器',
+        (d.width && d.height) && '宽高'].filter(Boolean).join(' / ');
+      const bound = (res.bound || []).join(' / ');
+      wfNote.textContent = `已载入 ${res.nodes} 个节点` + (bound ? `，占位符：${bound}` : '，没有自动绑定占位符')
+        + (filled ? `；表单已按工作流填好：${filled}` : '')
+        + ((res.warnings || []).length ? '。' + res.warnings.join('；') : '');
+      toast('模板已载入，点「保存」生效', 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '载入模板';
     }
   };
   m.querySelector('#btnResetWf').onclick = async () => {
@@ -817,11 +1118,13 @@ function closeModal() {
 
 /* ============ 事件绑定 ============ */
 function bind() {
+  $$('#langSwitch button').forEach(b => { b.onclick = () => setLang(b.dataset.lang); });
   $('#btnImport').onclick = openImport;
   $('#btnChars').onclick = openCharacters;
   $('#btnSettings').onclick = openSettings;
   $('#btnExport').onclick = exportProject;
   $('#btnExtractAll').onclick = extractAll;
+  $('#btnChapterText').onclick = openChapterReader;
   $('#btnExtractChapter').onclick = () => {
     if (!APP.curChapter) return;
     if (scenesOf(APP.curChapter.id).length && !confirm('本章已有场景，重新抽取会覆盖。继续？')) return;
@@ -862,6 +1165,7 @@ function bind() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => Store.put('scenes', APP.curScene), 350);
   };
+  $('#btnFillPrompts').onclick = () => fillScenePrompts();
   $('#btnResetPrompt').onclick = async () => {
     if (!APP.curScene) return;
     APP.curScene.promptOverride = '';

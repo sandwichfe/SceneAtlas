@@ -33,6 +33,8 @@ const API = (() => {
 
     extractCharacters: () => call('/api/extract/characters', JSON_OPTS('POST', {})),
     extractScenes: (chapterId) => call('/api/extract/scenes', JSON_OPTS('POST', { chapterId })),
+    // 只补/重写本章的中英出图串，不重新切场景
+    fillPrompts: (chapterId, force) => call('/api/extract/prompts', JSON_OPTS('POST', { chapterId, force: !!force })),
 
     // 切章解析一律在后端做：粘贴的文本走 JSON，文件走 multipart
     importText: (text) => call('/api/import/text', JSON_OPTS('POST', { text })),
@@ -46,8 +48,14 @@ const API = (() => {
     getJob: (id) => call('/api/jobs/' + id),
     cancelJob: (id) => call('/api/jobs/' + id + '/cancel', { method: 'POST' }),
 
+    alignChapter: (cid) => call('/api/chapters/' + cid + '/align', JSON_OPTS('POST', {})),
+
     comfyPing: (url) => call('/api/comfy/ping' + (url ? '?url=' + encodeURIComponent(url) : '')),
     defaultWorkflow: () => call('/api/default-workflow'),
+
+    // ComfyUI 里保存的工作流：列出来 + 拉一份转成 API 格式
+    comfyWorkflows: (url) => call('/api/comfy/workflows' + (url ? '?url=' + encodeURIComponent(url) : '')),
+    comfyPullWorkflow: (cfg) => call('/api/comfy/workflow', JSON_OPTS('POST', cfg)),
 
     uploadCharRef: async (charId, blob) => {
       const fd = new FormData();

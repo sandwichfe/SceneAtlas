@@ -16,7 +16,8 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import db, comfy, importer, llm
+from . import db, comfy, importer, llm, wf2api
+from . import align as textalign
 
 APP_ROOT = db.ROOT
 
@@ -28,6 +29,8 @@ DEFAULT_SETTINGS = {
     },
     'style': ('cinematic film still, photorealistic, 35mm lens, natural light, '
               'shallow depth of field, muted teal and amber color grade, subtle film grain, high detail'),
+    'styleZh': ('电影剧照, 写实摄影, 35mm 镜头, 自然光, 浅景深, '
+                '青橙低饱和色调, 细腻胶片颗粒, 高细节'),
     'image': {
         'provider': 'comfyui',
         'comfyUrl': 'http://127.0.0.1:8188',
@@ -405,7 +408,7 @@ async def extract_characters():
     for i, c in enumerate(keep):
         c['ord'] = len(merged) + i
         merged.append({k: c[k] for k in ('id', 'name', 'role', 'appearance', 'wardrobe',
-                                         'props', 'description', 'promptEn')})
+                                         'props', 'description', 'promptEn', 'promptZh')})
 
     with db.conn() as conn:
         old_refs = {r['id']: r['ref_path'] for r in conn.execute('SELECT id, ref_path FROM characters')}
@@ -447,13 +450,36 @@ async def extract_scenes(req: Request):
             'keyObjects': r['keyObjects'],
             'quote': r['quote'],
             'promptEn': r['promptEn'],
+            'promptZh': r.get('promptZh') or '',
             'promptOverride': '',
             'status': 'pending',
             'latestImageId': None,
             'imageCount': 0,
+            'source': r.get('source') or '',
+            'srcStart': r.get('srcStart'),
+            'srcEnd': r.get('srcEnd'),
         }
         scenes.append(db.put_scene(s))
     return scenes
+
+
+@app.post('/api/extract/prompts')
+async def extract_prompts(req: Request):
+    """不重新抽场景，只按原文把中英出图串补写一遍（force 则全部重写）"""
+    body = await req.json()
+    cid = body.get('chapterId')
+    force = bool(body.get('force'))
+    scenes = db.list_scenes(cid) if cid else db.list_scenes()
+    if not scenes:
+        raise HTTPException(400, '这一章还没有场景')
+    try:
+        filled = await llm.fill_prompts(load_settings()['llm'], scenes, force=force)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    for i, patch in filled.items():
+        scenes[i].update(patch)
+        db.put_scene(scenes[i])
+    return {'filled': len(filled), 'scenes': db.list_scenes(cid) if cid else db.list_scenes()}
 
 
 # ---------------- generate / jobs ----------------
@@ -550,7 +576,10 @@ async def run_job(job):
             meta = {'backend': 'openai'}
         else:
             seed_used = job['seed']
-            wf = comfy.build_workflow(img_cfg.get('workflow') or comfy.DEFAULT_WORKFLOW, {
+            tpl = img_cfg.get('workflow') or comfy.DEFAULT_WORKFLOW
+            if '{{ckpt}}' in tpl and not img_cfg.get('ckpt'):
+                raise comfy.ComfyError('还没选模型：设置 → Checkpoint / UNET 里选一个再出图')
+            wf = comfy.build_workflow(tpl, {
                 'prompt': job['prompt'],
                 'negative': img_cfg.get('negative') or '',
                 'seed': seed_used,
@@ -659,15 +688,78 @@ async def comfy_ping(url: str = None):
     u = url or load_settings()['image'].get('comfyUrl')
     try:
         stats = await comfy.ping(u)
-        mods = await comfy.models(u)
-        return {'ok': True, 'models': mods, 'stats': stats}
     except Exception as e:
         return JSONResponse({'ok': False, 'error': friendly_net_error(e, u)}, status_code=200)
+    groups = await comfy.models(u)
+    flat = []
+    for k, _f, _n, _d in comfy.MODEL_GROUPS:
+        for name in groups.get(k) or []:
+            if name not in flat:
+                flat.append(name)
+    note = ''
+    if not groups.get('checkpoints'):
+        note = ('ComfyUI 的 models/checkpoints 目录是空的。默认 workflow 用的是 '
+                'CheckpointLoaderSimple，只能填整合包 checkpoint；下拉里的 '
+                'diffusion_models 是分离式 UNET，需要换成 UNETLoader 的模板才能出图。')
+    return {'ok': True, 'models': flat, 'groups': groups, 'note': note, 'stats': stats}
+
+
+@app.post('/api/chapters/{cid}/align')
+def align_chapter(cid: str):
+    """把本章场景对回原文位置，前端据此做「原文对照」。"""
+    ch = db.get_chapter(cid)
+    if not ch:
+        raise HTTPException(404, 'chapter not found')
+    return textalign.align(ch.get('content') or '', db.list_scenes(cid))
 
 
 @app.get('/api/default-workflow')
 def default_workflow():
     return {'workflow': comfy.DEFAULT_WORKFLOW}
+
+
+@app.get('/api/comfy/workflows')
+async def comfy_workflows(url: str = None):
+    """列出 ComfyUI 里保存的工作流（画布格式的 .json）。"""
+    u = url or load_settings()['image'].get('comfyUrl')
+    try:
+        items = await comfy.workflows(u)
+    except Exception as e:
+        return JSONResponse({'ok': False, 'error': friendly_net_error(e, u)}, status_code=200)
+    return {'ok': True, 'items': items}
+
+
+@app.post('/api/comfy/workflow')
+async def comfy_pull_workflow(req: Request):
+    """拉一份工作流并转成 API 格式；画布格式会顺手把关键参数换成占位符。"""
+    body = await req.json()
+    u = (body.get('url') or '').strip() or load_settings()['image'].get('comfyUrl')
+    path = (body.get('path') or '').strip()
+    if not path:
+        raise HTTPException(400, '没有指定工作流')
+    try:
+        graph = await comfy.read_workflow(u, path)
+    except Exception as e:
+        raise HTTPException(400, friendly_net_error(e, u))
+
+    # 已经是 API 格式就原样用
+    if wf2api.looks_like_api(graph):
+        return {'ok': True, 'workflow': json.dumps(graph, ensure_ascii=False, indent=2),
+                'nodes': len(graph), 'bound': [], 'warnings': []}
+
+    try:
+        info = await comfy.object_info(u)
+    except Exception as e:
+        raise HTTPException(400, '拉不到节点定义（object_info）：%s' % e)
+    try:
+        res = wf2api.convert(graph, info, bind=body.get('bind', True))
+    except wf2api.ConvertError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(400, '转换失败：%s' % e)
+    return {'ok': True, 'workflow': json.dumps(res['prompt'], ensure_ascii=False, indent=2),
+            'nodes': res['nodes'], 'bound': res['bound'], 'defaults': res['defaults'],
+            'warnings': res['warnings']}
 
 
 # ---------------- export ----------------

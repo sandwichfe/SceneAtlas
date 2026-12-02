@@ -46,7 +46,11 @@ CREATE TABLE IF NOT EXISTS scenes (
   prompt_override TEXT,
   status TEXT,
   latest_image_id TEXT,
-  image_count INTEGER
+  image_count INTEGER,
+  source TEXT,
+  src_start INTEGER,
+  src_end INTEGER,
+  prompt_zh TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_scenes_chapter ON scenes(chapter_id);
 CREATE TABLE IF NOT EXISTS characters (
@@ -58,6 +62,7 @@ CREATE TABLE IF NOT EXISTS characters (
   props TEXT,
   description TEXT,
   prompt_en TEXT,
+  prompt_zh TEXT,
   ref_path TEXT,
   ord INTEGER
 );
@@ -99,6 +104,16 @@ def conn():
 def init():
     with conn() as c:
         c.executescript(SCHEMA)
+        # 老库补列：场景对应的原文片段与字符区间
+        have = {r[1] for r in c.execute('PRAGMA table_info(scenes)')}
+        for col, kind in (('source', 'TEXT'), ('src_start', 'INTEGER'), ('src_end', 'INTEGER'),
+                          ('prompt_zh', 'TEXT')):
+            if col not in have:
+                c.execute('ALTER TABLE scenes ADD COLUMN %s %s' % (col, kind))
+        # 角色卡也补一列中文出图串
+        have = {r[1] for r in c.execute('PRAGMA table_info(characters)')}
+        if 'prompt_zh' not in have:
+            c.execute('ALTER TABLE characters ADD COLUMN prompt_zh TEXT')
 
 
 def new_id(prefix):
@@ -188,26 +203,54 @@ def scene_out(r):
         'status': r['status'] or 'pending',
         'latestImageId': r['latest_image_id'],
         'imageCount': r['image_count'] or 0,
+        'source': r['source'] or '',
+        'srcStart': r['src_start'],
+        'srcEnd': r['src_end'],
+        'promptZh': r['prompt_zh'] or '',
     }
 
 
 SCENE_COLS = {
     'chapterId': 'chapter_id', 'order': 'ord', 'title': 'title', 'place': 'place',
     'time': 'time', 'action': 'action', 'mood': 'mood', 'shot': 'shot',
-    'quote': 'quote', 'promptEn': 'prompt_en', 'promptOverride': 'prompt_override',
+    'quote': 'quote', 'promptEn': 'prompt_en', 'promptZh': 'prompt_zh',
+    'promptOverride': 'prompt_override',
     'status': 'status', 'latestImageId': 'latest_image_id', 'imageCount': 'image_count',
+    'source': 'source', 'srcStart': 'src_start', 'srcEnd': 'src_end',
 }
 SCENE_JSON = {'characters': 'chars', 'keyObjects': 'objects'}
+
+
+def _text(v):
+    """SQLite 只认标量，数组/对象先压成文本，避免 ProgrammingError。"""
+    if isinstance(v, (list, tuple)):
+        return ' · '.join(t for t in (_text(x) for x in v) if t)
+    if isinstance(v, dict):
+        parts = [t for t in (_text(x) for x in v.values()) if t]
+        return ' · '.join(parts)
+    if isinstance(v, (str, int, float)) or v is None:
+        return v
+    return str(v)
+
+
+def _json_list(v):
+    if isinstance(v, str):
+        v = [v] if v.strip() else []
+    elif isinstance(v, dict):
+        v = list(v.values())
+    elif not isinstance(v, list):
+        v = [] if v is None else [v]
+    return json.dumps([_text(x) for x in v if _text(x)], ensure_ascii=False)
 
 
 def _scene_values(s):
     vals = {}
     for k, col in SCENE_COLS.items():
         if k in s:
-            vals[col] = s[k]
+            vals[col] = _text(s[k])
     for k, col in SCENE_JSON.items():
         if k in s:
-            vals[col] = json.dumps(s[k] or [], ensure_ascii=False)
+            vals[col] = _json_list(s[k])
     return vals
 
 
@@ -278,7 +321,7 @@ def char_out(r):
         'id': r['id'], 'name': r['name'] or '', 'role': r['role'] or '配角',
         'appearance': r['appearance'] or '', 'wardrobe': r['wardrobe'] or '',
         'props': _loads(r['props'], []), 'description': r['description'] or '',
-        'promptEn': r['prompt_en'] or '',
+        'promptEn': r['prompt_en'] or '', 'promptZh': r['prompt_zh'] or '',
         'refUrl': ref_url,
         'hasRef': bool(r['ref_path']),
     }
@@ -301,6 +344,7 @@ def put_character(ch):
             'props': json.dumps(ch.get('props') or [], ensure_ascii=False),
             'description': ch.get('description', ''),
             'prompt_en': ch.get('promptEn', ''),
+            'prompt_zh': ch.get('promptZh', ''),
             'ord': ch.get('ord', 0),
         }
         if exists:
