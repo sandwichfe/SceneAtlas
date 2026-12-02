@@ -631,10 +631,11 @@ function openSettings() {
   const s = APP.settings;
   const m = openModal('设置', `
     <div class="sect-title">云端 AI · 抽场景用的语言模型</div>
-    <div class="note">填 OpenAI 兼容端点即可，请求由本地后端转发，不受浏览器 CORS 限制。Key 只存在本机 <code>data/settings.json</code>，不会下发到浏览器。</div>
+    <div class="note">填 OpenAI 兼容端点即可，请求由本地后端转发，不受浏览器 CORS 限制。Key 只存在本机 <code>data/settings.json</code>，不会下发到浏览器。点「测试连接」会用当前填写的内容探活，并把该接口的模型列表拉下来供选择。</div>
     <div class="mrow">
       <div class="mfield"><label>Base URL</label><input id="setBase" value="${esc(s.llm.baseUrl)}" placeholder="https://api.siliconflow.cn/v1"></div>
-      <div class="mfield"><label>模型</label><input id="setModel" value="${esc(s.llm.model)}" placeholder="Qwen/Qwen2.5-72B-Instruct"></div>
+      <div class="mfield"><label>模型</label><input id="setModel" value="${esc(s.llm.model)}" list="modelList" placeholder="Qwen/Qwen2.5-72B-Instruct"><datalist id="modelList"></datalist></div>
+      <div class="mfield" style="flex:0 0 118px;"><label>&nbsp;</label><button class="btn sm" id="btnPingLlm" style="white-space:nowrap;">测试连接</button></div>
     </div>
     <div class="mfield"><label>API Key</label><input id="setKey" type="password" value="" placeholder="${s.llm.hasKey ? '已保存 · 留空则不修改' : 'sk-...'}"></div>
 
@@ -715,6 +716,34 @@ function openSettings() {
     } },
   ]);
 
+  // 云端 AI 探活：成功就把模型列表灌进 datalist，模型框可直接选
+  m.querySelector('#btnPingLlm').onclick = async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = '连接中…';
+    try {
+      const res = await API.llmTest({
+        baseUrl: m.querySelector('#setBase').value.trim(),
+        model: m.querySelector('#setModel').value.trim(),
+        apiKey: m.querySelector('#setKey').value.trim(),
+      });
+      const models = res.models || [];
+      m.querySelector('#modelList').innerHTML = models.map(x => `<option value="${esc(x)}">`).join('');
+      const box = m.querySelector('#setModel');
+      if (models.length && !box.value) box.value = models[0];
+      if (models.length && box.value && models.indexOf(box.value) < 0) {
+        toast(`连上了，但列表里没有「${box.value}」，确认模型名拼写`, 'err');
+      } else {
+        toast(models.length ? `连接成功，拉到 ${models.length} 个模型`
+          : ('连接成功' + (res.note ? '：' + res.note : '')), 'ok');
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '测试连接';
+    }
+  };
   m.querySelector('#btnPingComfy').onclick = async (e) => {
     e.target.disabled = true;
     e.target.textContent = '连接中…';

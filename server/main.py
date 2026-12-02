@@ -122,6 +122,24 @@ async def put_settings(req: Request):
     return public_settings(cur)
 
 
+@app.post('/api/llm/test')
+async def llm_test(req: Request):
+    """用设置表单里当前填的 baseUrl / apiKey 探活，并尽量把模型列表拉回来"""
+    body = await req.json()
+    saved = load_settings()['llm']
+    cfg = {
+        'baseUrl': (body.get('baseUrl') or '').strip() or saved.get('baseUrl', ''),
+        'model': (body.get('model') or '').strip() or saved.get('model', ''),
+        # Key 不会下发到浏览器，表单里通常是空的，这时用本机已保存的那把
+        'apiKey': (body.get('apiKey') or '').strip() or saved.get('apiKey', ''),
+    }
+    try:
+        models, note = await llm.probe(cfg)
+    except llm.LLMError as e:
+        raise HTTPException(400, str(e))
+    return {'ok': True, 'models': models, 'note': note}
+
+
 @app.get('/api/meta/{k}')
 def get_meta(k: str):
     return {'v': db.get_meta(k, None)}

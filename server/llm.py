@@ -54,11 +54,22 @@ class LLMError(Exception):
     pass
 
 
-def _endpoint(llm):
+def _base(llm):
     base = (llm.get('baseUrl') or '').rstrip('/')
     if not base:
         raise LLMError('还没配置 AI 接口的 Base URL')
-    return base + '/chat/completions'
+    return base
+
+
+def _endpoint(llm):
+    return _base(llm) + '/chat/completions'
+
+
+def _headers(llm):
+    h = {'Content-Type': 'application/json'}
+    if llm.get('apiKey'):
+        h['Authorization'] = 'Bearer ' + llm['apiKey']
+    return h
 
 
 def parse_loose(text):
@@ -109,9 +120,7 @@ async def chat(llm, messages, temperature=0.3, max_tokens=4096, force_json=True)
         'temperature': temperature,
         'max_tokens': max_tokens,
     }
-    headers = {'Content-Type': 'application/json'}
-    if llm.get('apiKey'):
-        headers['Authorization'] = 'Bearer ' + llm['apiKey']
+    headers = _headers(llm)
 
     async with httpx.AsyncClient(timeout=180) as cli:
         if force_json:
@@ -128,6 +137,50 @@ async def chat(llm, messages, temperature=0.3, max_tokens=4096, force_json=True)
         return data['choices'][0]['message']['content']
     except Exception:
         raise LLMError('AI 返回格式异常：%s' % json.dumps(data, ensure_ascii=False)[:300])
+
+
+async def _tiny_chat(cli, llm):
+    """最小对话探活：有的兼容网关没有 /models，用它确认 Key 和连通性"""
+    if not llm.get('model'):
+        raise LLMError('该接口没有 /models，请先手动填一个模型名再测')
+    body = {
+        'model': llm['model'],
+        'messages': [{'role': 'user', 'content': 'ping'}],
+        'max_tokens': 1,
+    }
+    r = await cli.post(_endpoint(llm), json=body, headers=_headers(llm))
+    if r.status_code >= 400:
+        raise LLMError('AI 接口 %s：%s' % (r.status_code, r.text[:300]))
+
+
+async def probe(llm):
+    """测试连接 + 拉模型列表，返回 (models, note)"""
+    base = _base(llm)
+    headers = _headers(llm)
+    try:
+        async with httpx.AsyncClient(timeout=30) as cli:
+            r = await cli.get(base + '/models', headers=headers)
+            if r.status_code in (404, 405):
+                await _tiny_chat(cli, llm)
+                return [], '该接口没有 /models，已用一次极小的对话请求确认连通'
+            if r.status_code >= 400:
+                raise LLMError('AI 接口 %s：%s' % (r.status_code, r.text[:300]))
+            data = r.json()
+    except httpx.TimeoutException:
+        raise LLMError('连接超时：%s' % base)
+    except httpx.HTTPError as e:
+        raise LLMError('连不上 %s：%s' % (base, e))
+
+    items = data.get('data') if isinstance(data, dict) else data
+    models, seen = [], set()
+    for it in (items or []):
+        mid = str((it.get('id') if isinstance(it, dict) else it) or '').strip()
+        if mid and mid not in seen:
+            seen.add(mid)
+            models.append(mid)
+    if not models:
+        raise LLMError('接口通了但没返回模型列表，确认 Base URL 里要不要带 /v1')
+    return models, ''
 
 
 def chunk_text(text, size=3200):

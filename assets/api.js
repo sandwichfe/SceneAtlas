@@ -28,6 +28,8 @@ const API = (() => {
   return {
     getSettings: () => call('/api/settings'),
     saveSettings: (s) => call('/api/settings', JSON_OPTS('PUT', s)),
+    // 用表单里当前填的内容探活云端 AI，顺便拉模型列表
+    llmTest: (cfg) => call('/api/llm/test', JSON_OPTS('POST', cfg)),
 
     extractCharacters: () => call('/api/extract/characters', JSON_OPTS('POST', {})),
     extractScenes: (chapterId) => call('/api/extract/scenes', JSON_OPTS('POST', { chapterId })),
