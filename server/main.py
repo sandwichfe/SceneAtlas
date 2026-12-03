@@ -437,45 +437,59 @@ def _piece_at(text, start, end):
     return ps, pe, text[ps:pe].strip()
 
 
-@app.get('/api/characters/occurrences')
-def character_occurrences():
-    """一次扫完全书，返回每个角色的出场次数、涉及章节和若干原文片段。"""
-    chs = db.list_chapters()
-    chars = db.list_characters()
-    stats = {}
-    names = {}
-    for c in chars:
-        stats[c['id']] = {'id': c['id'], 'name': c['name'], 'aliases': c.get('aliases') or [],
-                          'count': 0, 'chapters': [], 'hits': []}
-        names[c['id']] = _char_names(c)   # 名字列表只算一次，章循环里直接用
+def _collect_occurrences(chs, name_list):
+    """在一本书的全部章节里检索一组称呼，返回 (次数, 涉及章节, 片段)。
+    次数按全量算，片段只留前 OCC_HIT_LIMIT 处。"""
+    count = 0
+    chapters = []
+    hits = []
     for ch in chs:
         text = ch.get('content') or ''
         if not text:
             continue
-        for c in chars:
-            st = stats[c['id']]
-            n_here = 0
-            for n in names[c['id']]:
-                cnt = text.count(n)
-                if not cnt:
-                    continue
-                n_here += cnt
-                # 片段只留前几处；统计始终按全量算
-                pos = text.find(n)
-                while pos >= 0 and len(st['hits']) < OCC_HIT_LIMIT:
-                    ps, pe, snip = _piece_at(text, pos, pos + len(n))
-                    if snip and not any(h['chapterId'] == ch['id'] and h['start'] == ps
-                                        for h in st['hits']):
-                        st['hits'].append({'chapterId': ch['id'], 'idx': ch['idx'],
-                                           'title': ch['title'], 'start': ps, 'end': pe,
-                                           'snippet': snip, 'name': n})
-                    pos = text.find(n, pos + len(n))
-            if n_here:
-                st['count'] += n_here
-                st['chapters'].append({'id': ch['id'], 'idx': ch['idx'],
-                                       'title': ch['title'], 'count': n_here})
+        n_here = 0
+        for n in name_list:
+            cnt = text.count(n)
+            if not cnt:
+                continue
+            n_here += cnt
+            pos = text.find(n)
+            while pos >= 0 and len(hits) < OCC_HIT_LIMIT:
+                ps, pe, snip = _piece_at(text, pos, pos + len(n))
+                if snip and not any(h['chapterId'] == ch['id'] and h['start'] == ps for h in hits):
+                    hits.append({'chapterId': ch['id'], 'idx': ch['idx'], 'title': ch['title'],
+                                 'start': ps, 'end': pe, 'snippet': snip, 'name': n})
+                pos = text.find(n, pos + len(n))
+        if n_here:
+            count += n_here
+            chapters.append({'id': ch['id'], 'idx': ch['idx'],
+                             'title': ch['title'], 'count': n_here})
+    return count, chapters, hits
+
+
+@app.get('/api/characters/occurrences')
+def character_occurrences():
+    """一次扫完全书，返回每个角色的出场次数、涉及章节和若干原文片段。"""
+    chs = db.list_chapters()
+    stats = {}
+    for c in db.list_characters():
+        count, chapters, hits = _collect_occurrences(chs, _char_names(c))
+        stats[c['id']] = {'id': c['id'], 'name': c['name'], 'aliases': c.get('aliases') or [],
+                          'count': count, 'chapters': chapters, 'hits': hits}
     # 出场多的排前面，前端直接按这个顺序显示
     return {'items': sorted(stats.values(), key=lambda x: -x['count']), 'chapters': len(chs)}
+
+
+@app.get('/api/characters/occurrences/preview')
+def character_occurrences_preview(name: str = ''):
+    """建卡前的出场预览：只按名字在全书里检索，不落库、不建卡。
+    前端点候选名时先看这个，确认之后才真正建卡。"""
+    name = (name or '').strip()
+    if len(name) < 2:
+        raise HTTPException(400, '名字太短，先在正文里确认一下')
+    count, chapters, hits = _collect_occurrences(db.list_chapters(), [name])
+    return {'id': '', 'name': name, 'aliases': [], 'count': count,
+            'chapters': chapters, 'hits': hits}
 
 
 @app.post('/api/characters/{cid}/describe')
@@ -719,9 +733,16 @@ async def characters_scan(req: Request):
     note('开始全书计数：%d 个名字 × %d 章' % (len(names), len(chs)))
     items = _count_names_in_book(names, chs)
     note('完成：%d 个名字在正文里出现过' % len(items))
+    # 落库：扫描要花钱，结果按作品留一份，重扫直接覆盖
+    saved = db.save_char_scan(items, [s['title'] for s in samples], len(samples), len(guessed))
     st['running'] = False
-    return {'items': items, 'samples': [s['title'] for s in samples],
-            'segments': len(samples), 'guessed': len(guessed)}
+    return saved
+
+
+@app.get('/api/characters/scan')
+def characters_scan_saved():
+    """当前作品上一次的扫描结果：刷新/切书回来直接显示，重扫会覆盖它。"""
+    return db.get_char_scan()
 
 
 @app.post('/api/characters/{cid}/ref')

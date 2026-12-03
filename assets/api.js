@@ -38,8 +38,12 @@ const API = (() => {
     extractCharacters: () => call('/api/extract/characters', JSON_OPTS('POST', {})),
     // 角色出场索引：全书扫一遍，给「补齐外观」挑原文片段用（本地检索，不调模型）
     charOccurrences: () => call('/api/characters/occurrences'),
-    // 全书人物扫描：抽样几段让模型挑名字，再在全书正文里做字面计数
+    // 建卡前的出场预览：只按名字检索全书，不建卡，用来先看片段再决定
+    charOccPreview: (name) => call('/api/characters/occurrences/preview?name=' + encodeURIComponent(name)),
+    // 全书人物扫描：抽样几段让模型挑名字，再在全书正文里做字面计数（结果按作品落库）
     scanCharacters: (chapters) => call('/api/characters/scan', JSON_OPTS('POST', { chapters })),
+    // 上一次的扫描结果：刷新、切书回来直接用，不用再花一次模型调用
+    charScanSaved: () => call('/api/characters/scan'),
     // 按选中的片段归纳外观串；只返回结果，写哪些字段由前端决定
     describeCharacter: (cid, texts) => call('/api/characters/' + cid + '/describe', JSON_OPTS('POST', { texts })),
     extractScenes: (chapterId) => call('/api/extract/scenes', JSON_OPTS('POST', { chapterId })),

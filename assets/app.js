@@ -24,6 +24,7 @@ const APP = {
   charUnknownAll: false, // 「未建卡的人物」是否展开全部
   charScan: [],         // 全书扫描到的人物：[{name, count, chapters}]
   charScanSamples: [],  // 扫描用了哪几章，显示给用户看样本范围
+  charScanAt: 0,        // 上次扫描的时间戳（库里那条记录的时间）
   charScanMin: 2,       // 扫描结果默认只显示出现 >= N 次的
 };
 
@@ -109,10 +110,11 @@ async function loadBookData() {
   APP.curScene = null;
   APP.urlCache.clear();
   APP.findTarget = null;   // 换了作品，上一本书的搜索落点作废
-  // 角色相关的内存缓存也跟着书走：不清的话，上一本书的扫描结果会显示在新书里，还能一键建卡
+  // 角色相关的内存缓存也跟着书走：出场索引和扫描结果都清掉，扫过的结果在库里，打开角色库时再拉
   APP.charOcc = new Map();
   APP.charScan = [];
   APP.charScanSamples = [];
+  APP.charScanAt = 0;
   APP.meta = { title: APP.book ? APP.book.title : (APP.meta.title || '') };
   $('#projTitle').value = APP.meta.title || '';
   warmChapterText();
@@ -1233,6 +1235,7 @@ function openCharacters() {
   `;
   renderCharList(m);
   loadOccurrences(m);   // 出场次数来自全书本地检索，跟着角色库一起刷新
+  loadCharScan(m);      // 上一次的扫描结果在库里，拉回来补上（没有就什么都不做）
 }
 
 function renderCharList(m) {
@@ -1396,6 +1399,7 @@ async function autoChars(m) {
 // 前端只刷新徽标、不重绘列表，否则用户正在敲的输入框会丢焦点。
 
 let occSeq = 0;
+let scanSeq = 0;   // 扫描结果读取/重扫的序号，用来丢弃过期响应
 
 /* ---- 未建卡的人物：直接数场景里的 characters，不调模型 ---- */
 // 抽场景时模型已经消解过代词、统一了称呼，比按字面搜正文准。
@@ -1456,7 +1460,7 @@ function renderUnknownChars(m, list) {
   const shown = todo.slice(0, APP.charUnknownAll ? todo.length : SHOW);
   const box = el('div', 'char-suggest');
   box.innerHTML = `
-    <div class="cs-head">场景里还有 <b>${todo.length}</b> 个人物没建卡<span class="cs-tip">按出场次数排，点一下就建卡并进补外观</span></div>
+    <div class="cs-head">场景里还有 <b>${todo.length}</b> 个人物没建卡<span class="cs-tip">按出场次数排，点一下先看出场片段，再决定建不建卡</span></div>
     <div class="cs-list">${shown.map(([n, k]) => `
       <button class="cs-item" data-name="${esc(n)}" data-num="${k}">
         <span class="cs-name">${esc(n)}</span>
@@ -1466,7 +1470,7 @@ function renderUnknownChars(m, list) {
   list.appendChild(box);
 
   box.querySelectorAll('.cs-item').forEach(btn => {
-    btn.onclick = () => addCharFromScene(btn.dataset.name, +btn.dataset.num || 0, m);
+    btn.onclick = () => pickCandidate(btn, +btn.dataset.num || 0, m, max);
   });
   const more = box.querySelector('[data-more]');
   if (more) more.onclick = () => { APP.charUnknownAll = !APP.charUnknownAll; renderCharList(m); };
@@ -1476,18 +1480,35 @@ function renderUnknownChars(m, list) {
 // 名字发现是抽样的（几段正文，一次小请求），出现次数是后端在全书正文里数的。
 // 所以后段才登场的角色可能第一轮漏掉，但次数一旦出现就是全书的真实值。
 
+/* 上一次的扫描结果存在库里（按作品），刷新、切书回来都不用再花钱扫一遍。
+   重扫是覆盖式的：POST 完直接把新的这份填进内存。 */
+async function loadCharScan(m) {
+  const seq = ++scanSeq;
+  try {
+    const res = await API.charScanSaved();
+    if (seq !== scanSeq) return;   // 期间又扫了一次，这次结果作废
+    APP.charScan = res.items || [];
+    APP.charScanSamples = res.samples || [];
+    APP.charScanAt = res.scannedAt || 0;
+    renderCharList(m);
+  } catch (e) { /* 老版本后端没有这个接口，就当没扫过 */ }
+}
+
 async function scanChars(m) {
   if (!APP.chapters.length) { toast('先导入正文', 'err'); return; }
   if (!APP.settings.llm.hasKey) { toast('还没配置 AI 接口', 'err'); openSettings(); return; }
+  if (APP.charScan.length && !confirm(`已有 ${APP.charScan.length} 个人物的扫描结果，重扫会覆盖它（保存的角色卡不受影响）。继续？`)) return;
   const btn = Array.from(m.querySelectorAll('.modal-foot .btn'))
     .find(b => b.textContent === '扫描全书人物');
   const old = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = '扫描中…'; }
   const log = watchExtractLog('__scan__', '扫描全书人物');
   try {
-    const res = await API.scanCharacters();
+    const res = await API.scanCharacters();   // 后端已经把结果存进当前作品了
     APP.charScan = res.items || [];
     APP.charScanSamples = res.samples || [];
+    APP.charScanAt = res.scannedAt || 0;
+    scanSeq++;   // 让还在飞的旧结果失效，免得覆盖刚扫的这份
     renderCharList(m);
     toast(`扫到 ${APP.charScan.length} 个人物`, 'ok');
   } catch (e) {
@@ -1496,6 +1517,14 @@ async function scanChars(m) {
     await log.stop();
     if (btn) { btn.disabled = false; btn.textContent = old; }
   }
+}
+
+/* 扫描时间：只给个「几号扫的」，一眼看出这份结果新不新 */
+function scanTimeText(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 /* 扫描结果：按全书出现次数排，默认只显示 >= 2 次的 */
@@ -1513,7 +1542,7 @@ function renderScanBlock(m, list) {
   const box = el('div', 'char-suggest scan');
   box.innerHTML = `
     <div class="cs-head">全书扫描到 <b>${todo.length}</b> 个人物没建卡
-      <span class="cs-tip">抽样 ${APP.charScanSamples.length} 章 + 台词召回 · 次数按全书统计</span>
+      <span class="cs-tip">抽样 ${APP.charScanSamples.length} 章 + 台词召回 · 次数按全书统计${APP.charScanAt ? ' · ' + scanTimeText(APP.charScanAt) + ' 扫的' : ''}</span>
       <label class="cs-min">只看
         <select id="scanMin">
           ${[1, 2, 5, 10].map(v => `<option value="${v}"${v === min ? ' selected' : ''}>≥${v} 次</option>`).join('')}
@@ -1529,7 +1558,7 @@ function renderScanBlock(m, list) {
   list.appendChild(box);
 
   box.querySelectorAll('.cs-item').forEach(btn => {
-    btn.onclick = () => addCharFromScene(btn.dataset.name, +btn.dataset.num || 0, m, max);
+    btn.onclick = () => pickCandidate(btn, +btn.dataset.num || 0, m, max);
   });
   box.querySelector('#scanMin').onchange = e => {
     APP.charScanMin = +e.target.value || 1;
@@ -1537,7 +1566,7 @@ function renderScanBlock(m, list) {
   };
 }
 
-/* 一键建卡：只填名字和建议档位，外观留空，接着就让人挑原文去补 */
+/* 一键建卡：只填名字和建议档位，外观留空，之后在角色列表里挑原文补 */
 async function addCharFromScene(name, count, m, max) {
   const top = max || (sceneCharCounts()[0] || [null, 0])[1];   // 档位按来源里的最高频算
   const c = {
@@ -1548,10 +1577,41 @@ async function addCharFromScene(name, count, m, max) {
     await Store.put('characters', c);
     await reloadChars();
     renderCharList(m);
-    await loadOccurrences(m);   // 建完立刻能挑片段，不用等下一次刷新
-    const fresh = APP.characters.find(x => x.id === c.id);
-    if (fresh) openCharOccurrences(fresh);
+    await loadOccurrences(m);   // 建完立刻能看次数，不用等下一次刷新
+    toast(`「${name}」已加入角色库`, 'ok');
   } catch (e) { toast(e.message, 'err'); }
+}
+
+/* 点候选名：先按名字查全书出场片段，弹窗里确认后再建卡。
+   查的时候把按钮按死，免得连点重复请求。 */
+async function pickCandidate(btn, count, m, max) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    await openCharCandidate(btn.dataset.name, count, m, max);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* 还没建卡的候选：弹窗只给人看出场列表，点「加入角色库」才真的落库 */
+async function openCharCandidate(name, count, m, max) {
+  let st;
+  try {
+    st = await API.charOccPreview(name);
+  } catch (e) { toast(e.message, 'err'); return; }
+  const note = st.count
+    ? `全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。确认没问题就加入角色库，外观之后在列表里挑原文补。`
+    : '正文里没直接搜到这个称呼，可能是别名或叙述里换过叫法，可以加进库再手动补别名。';
+  openModal(`出场 · ${st.name}`, `
+    <div class="note">${note}</div>
+    ${occListHtml(st, false)}`, [
+    { text: '取消', act: closeModal },
+    { text: '加入角色库', primary: true, act: () => {
+      closeModal();
+      addCharFromScene(name, count || st.count, m, max);
+    } },
+  ], 'wide');
 }
 
 async function loadOccurrences(m) {
@@ -1581,6 +1641,21 @@ function splitAliases(v) {
   return (v || '').split(/[,，、;；\s]+/).map(s => s.trim()).filter(Boolean);
 }
 
+/* 出场片段列表：selectable=要挑段给 AI 看，否则只是给人过一眼 */
+function occListHtml(st, selectable) {
+  const hits = st.hits || [];
+  if (!hits.length) return '<div class="note">正文里没取到片段，换个别名再试</div>';
+  const tag = selectable ? 'label' : 'div';
+  return `<div class="occ-list">${hits.map((h, i) => `
+      <${tag} class="occ-item${selectable ? '' : ' static'}">
+        ${selectable ? `<input type="checkbox" value="${i}" ${i === 0 ? 'checked' : ''}>` : ''}
+        <div class="occ-body">
+          <div class="occ-ch">${esc(h.title)}${h.name !== st.name ? ' · 以「' + esc(h.name) + '」出现' : ''}</div>
+          <div class="occ-txt">${esc(h.snippet)}</div>
+        </div>
+      </${tag}>`).join('')}</div>`;
+}
+
 /* 挑原文片段：默认勾第一次出场那段，通常正面描写最全 */
 function openCharOccurrences(c) {
   const st = APP.charOcc.get(c.id);
@@ -1589,15 +1664,7 @@ function openCharOccurrences(c) {
   const hits = st.hits || [];
   openModal(`出场 · ${st.name}`, `
     <div class="note">全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。挑 1~3 段最能说明长相的原文（第一次出场通常最全），AI 只按选中的段落写外观。</div>
-    <div class="occ-list">${hits.map((h, i) => `
-      <label class="occ-item">
-        <input type="checkbox" value="${i}" ${i === 0 ? 'checked' : ''}>
-        <div class="occ-body">
-          <div class="occ-ch">${esc(h.title)}${h.name !== st.name ? ' · 以「' + esc(h.name) + '」出现' : ''}</div>
-          <div class="occ-txt">${esc(h.snippet)}</div>
-        </div>
-      </label>`).join('') || '<div class="note">正文里没取到片段，换个别名再试</div>'}
-    </div>`, [
+    ${occListHtml(st, true)}`, [
     { text: '取消', act: closeModal },
     { text: '让 AI 写外观', primary: true, act: box => {
       const picked = Array.from(box.querySelectorAll('.occ-list input:checked'))

@@ -81,6 +81,15 @@ CREATE TABLE IF NOT EXISTS characters (
   ref_path TEXT,
   ord INTEGER
 );
+-- 全书人物扫描的结果：一次扫描要调模型（花钱），按作品存一份，重扫覆盖
+CREATE TABLE IF NOT EXISTS char_scans (
+  book_id TEXT PRIMARY KEY,
+  items TEXT,
+  samples TEXT,
+  segments INTEGER,
+  guessed INTEGER,
+  scanned_at INTEGER
+);
 CREATE TABLE IF NOT EXISTS images (
   id TEXT PRIMARY KEY,
   book_id TEXT,
@@ -371,6 +380,7 @@ def delete_book(bid):
         c.execute('DELETE FROM snips WHERE book_id=?', (bid,))
         c.execute('DELETE FROM chapters WHERE book_id=?', (bid,))
         c.execute('DELETE FROM images WHERE book_id=?', (bid,))
+        c.execute('DELETE FROM char_scans WHERE book_id=?', (bid,))
         if sids:
             c.execute('DELETE FROM jobs WHERE scene_id IN (%s)' % ','.join('?' * len(sids)), sids)
         if pids:
@@ -414,6 +424,8 @@ def replace_chapters(items):
         c.execute('DELETE FROM scenes WHERE book_id=?', (bid,))
         c.execute('DELETE FROM snips WHERE book_id=?', (bid,))
         c.execute('DELETE FROM chapters WHERE book_id=?', (bid,))
+        # 正文重切了，上一次扫描的名单和次数都作废
+        c.execute('DELETE FROM char_scans WHERE book_id=?', (bid,))
         if sids:
             c.execute('DELETE FROM jobs WHERE scene_id IN (%s)' % ','.join('?' * len(sids)), sids)
         if pids:
@@ -435,6 +447,7 @@ def clear_chapters():
         c.execute('DELETE FROM scenes WHERE book_id=?', (bid,))
         c.execute('DELETE FROM snips WHERE book_id=?', (bid,))
         c.execute('DELETE FROM chapters WHERE book_id=?', (bid,))
+        c.execute('DELETE FROM char_scans WHERE book_id=?', (bid,))
 
 
 def get_chapter(cid):
@@ -753,6 +766,45 @@ def recount_scene_images(scene_id):
 def get_character_row(cid):
     with conn() as c:
         return c.execute('SELECT * FROM characters WHERE id=?', (cid,)).fetchone()
+
+
+# ---------------- char_scans（全书人物扫描结果） ----------------
+# 扫描要调模型，结果按作品留一份：刷新、切书回来都还在，重扫直接覆盖。
+
+def scan_out(r):
+    return {
+        'items': _loads(r['items'], []),
+        'samples': _loads(r['samples'], []),
+        'segments': r['segments'] or 0,
+        'guessed': r['guessed'] or 0,
+        'scannedAt': r['scanned_at'] or 0,
+    }
+
+
+def get_char_scan(bid=None):
+    """上一次扫描的结果；没扫过就回空结构，前端照常显示扫描入口。"""
+    bid = bid or current_book_id()
+    with conn() as c:
+        r = c.execute('SELECT * FROM char_scans WHERE book_id=?', (bid,)).fetchone()
+    return scan_out(r) if r else {'items': [], 'samples': [], 'segments': 0, 'guessed': 0,
+                                  'scannedAt': 0}
+
+
+def save_char_scan(items, samples, segments=0, guessed=0, bid=None):
+    """重扫覆盖：一本作品只留最近一次的结果。"""
+    bid = bid or current_book_id()
+    now = _now()
+    with conn() as c:
+        c.execute(
+            'INSERT INTO char_scans (book_id, items, samples, segments, guessed, scanned_at) '
+            'VALUES (?,?,?,?,?,?) ON CONFLICT(book_id) DO UPDATE SET '
+            'items=excluded.items, samples=excluded.samples, segments=excluded.segments, '
+            'guessed=excluded.guessed, scanned_at=excluded.scanned_at',
+            (bid, json.dumps(items or [], ensure_ascii=False),
+             json.dumps(samples or [], ensure_ascii=False),
+             int(segments or 0), int(guessed or 0), now),
+        )
+    return get_char_scan(bid)
 
 
 # ---------------- images ----------------
