@@ -389,8 +389,49 @@ textarea { font-size: 12.5px; }
 .image-slot { display: flex; flex-direction: column; gap: 8px; }
 .image-slot img {
   width: 100%; border-radius: 8px; border: 1px solid var(--line); display: block;
+  cursor: zoom-in;   /* 点缩略图看大图 */
 }
 .img-actions { display: flex; gap: 6px; }
+.img-preview {
+  position: fixed; inset: 0; z-index: 120; background: rgba(20,18,15,.82);
+  animation: fade .12s ease; overflow: hidden;
+}
+/* 舞台铺满全屏，图片在其中居中；缩放/平移只作用于图片自身 */
+.img-preview-stage {
+  position: absolute; inset: 0; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  cursor: zoom-in; touch-action: none;   /* 关掉触屏默认手势，拖图不带动页面 */
+}
+.img-preview-stage.dragging { cursor: grabbing; }
+.img-preview-img {
+  position: absolute; inset: 0; margin: auto;
+  max-width: 100%; max-height: 100%;
+  border-radius: 8px;
+  box-shadow: 0 24px 60px -20px rgba(0,0,0,.6);
+  transform-origin: center center;
+  user-select: none; -webkit-user-select: none; -webkit-user-drag: none;
+  cursor: inherit;   /* 跟随舞台光标：未放大 zoom-in，放大后 grab */
+}
+/* 底部缩放工具条：− / 百分比（点击复位）/ ＋ */
+.img-preview-tools {
+  position: absolute; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex; align-items: center; gap: 2px; padding: 4px;
+  border-radius: 999px; background: rgba(0,0,0,.45);
+}
+.img-preview-tools button {
+  min-width: 34px; height: 34px; padding: 0 8px;
+  border: none; border-radius: 999px; background: transparent;
+  color: #fff; font-size: 15px; line-height: 1; cursor: pointer;
+}
+.img-preview-tools button:hover { background: rgba(255,255,255,.16); }
+.img-preview-tools .pct { font-size: 12px; min-width: 48px; font-variant-numeric: tabular-nums; }
+.img-preview-x {
+  position: absolute; top: 12px; right: 12px; width: 38px; height: 38px;
+  border: 1px solid rgba(255,255,255,.25); border-radius: 50%;
+  background: rgba(0,0,0,.35); color: #fff; font-size: 20px; line-height: 1; cursor: pointer;
+}
+.img-preview-x:hover { background: rgba(0,0,0,.55); }
 
 /* ---------- 全书搜索弹框（顶栏「搜索」打开） ---------- */
 .search-bar { flex: 0 0 auto; }

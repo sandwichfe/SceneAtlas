@@ -705,6 +705,8 @@ async function renderImages(scene) {
     const wrap = el('div');
     const img = el('img');
     img.src = rec.url;
+    img.title = '点击查看大图';
+    img.onclick = () => previewImage(rec.url, scene.title);   // 点图弹大图预览
     wrap.appendChild(img);
     const bar = el('div', 'img-actions');
     const dl = el('button', 'mini-btn', '下载');
@@ -728,6 +730,117 @@ async function renderImages(scene) {
     wrap.appendChild(bar);
     slot.appendChild(wrap);
   });
+}
+
+/* 出图预览：滚轮以鼠标位置为锚点缩放，放大后按住拖动平移，双击切换，Esc/×/点空白关闭 */
+function previewImage(url, caption) {
+  const mask = el('div', 'img-preview');
+  const stage = el('div', 'img-preview-stage');
+  const img = el('img', 'img-preview-img');
+  img.src = url;
+  img.alt = caption || '';
+  img.draggable = false;
+  stage.appendChild(img);
+
+  const close = el('button', 'img-preview-x', '×');
+  close.title = '关闭（Esc）';
+  const tools = el('div', 'img-preview-tools');
+  const smaller = el('button', '', '−');
+  const pct = el('button', 'pct', '100%');
+  const bigger = el('button', '', '+');
+  smaller.title = '缩小';
+  bigger.title = '放大';
+  pct.title = '点击复位';
+  tools.append(smaller, pct, bigger);
+  mask.append(stage, tools, close);
+
+  const MIN = 1, MAX = 8;
+  let scale = 1, tx = 0, ty = 0;
+
+  // 把位移收进有效范围，避免放大后图片被拖出可视区
+  function clamp() {
+    const maxX = Math.max(0, (img.clientWidth * scale - stage.clientWidth) / 2);
+    const maxY = Math.max(0, (img.clientHeight * scale - stage.clientHeight) / 2);
+    tx = Math.min(maxX, Math.max(-maxX, tx));
+    ty = Math.min(maxY, Math.max(-maxY, ty));
+  }
+  function apply() {
+    img.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+    pct.textContent = Math.round(scale * 100) + '%';
+    stage.style.cursor = scale > 1 ? 'grab' : 'zoom-in';
+  }
+  // 以舞台内某点为中心缩放：px/py 是该点相对舞台中心的偏移
+  function zoomTo(next, px = 0, py = 0) {
+    next = Math.min(MAX, Math.max(MIN, next));
+    if (Math.abs(next - scale) < 1e-4) return;
+    if (next <= MIN) { scale = 1; tx = 0; ty = 0; }   // 回到 1 倍时直接归位
+    else {
+      tx = px - (px - tx) * next / scale;
+      ty = py - (py - ty) * next / scale;
+      scale = next;
+      clamp();
+    }
+    apply();
+  }
+  function anchorAt(e) {
+    const r = stage.getBoundingClientRect();
+    return [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2];
+  }
+
+  // 滚轮缩放：以鼠标所在位置为锚点（触控板捏合会带 ctrlKey，步长放大些）
+  stage.addEventListener('wheel', e => {
+    e.preventDefault();
+    const k = e.ctrlKey ? 0.01 : 0.0022;
+    const [px, py] = anchorAt(e);
+    zoomTo(scale * Math.exp(-e.deltaY * k), px, py);
+  }, { passive: false });
+
+  // 放大后按住拖动平移（鼠标 / 触摸共用 pointer 事件）
+  let drag = null, moved = false;
+  stage.addEventListener('pointerdown', e => {
+    moved = false;                       // 每次按下先清掉上次拖拽标记
+    if (scale <= 1) return;              // 未放大时不需要拖
+    drag = { x: e.clientX, y: e.clientY, tx, ty };
+    stage.setPointerCapture(e.pointerId);
+    stage.classList.add('dragging');
+  });
+  stage.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
+    tx = drag.tx + dx;
+    ty = drag.ty + dy;
+    clamp(); apply();
+  });
+  const endDrag = () => { drag = null; stage.classList.remove('dragging'); };
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+
+  // 双击：未放大就放大 2 倍，已放大则复位
+  stage.addEventListener('dblclick', e => {
+    if (scale > 1) { zoomTo(1); return; }
+    const [px, py] = anchorAt(e);
+    zoomTo(2, px, py);
+  });
+
+  smaller.onclick = () => zoomTo(scale / 1.5);
+  bigger.onclick = () => zoomTo(scale * 1.5);
+  pct.onclick = () => zoomTo(1);
+
+  const onKey = e => { if (e.key === 'Escape') done(); };
+  function done() {
+    document.removeEventListener('keydown', onKey);
+    mask.remove();
+  }
+  // 点空白处关闭；拖拽松手后浏览器会补一次 click，用 moved 忽略掉
+  mask.onclick = e => {
+    if (moved) return;
+    if (e.target === mask || e.target === stage) done();
+  };
+  close.onclick = done;
+  document.addEventListener('keydown', onKey);
+  document.body.appendChild(mask);
+  apply();
 }
 
 function setAsReference(scene, rec) {
