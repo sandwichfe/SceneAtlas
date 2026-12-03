@@ -849,14 +849,11 @@ mark.hl.on::before { color: #fff; }
     background: var(--panel); border: 1px solid var(--line-2); border-radius: 10px;
     box-shadow: 0 14px 34px -18px rgba(30,26,20,.6); z-index: 45;
   }
-  /* 面板里按钮两列排，语言切换保持原样占位 */
+  /* 面板里按钮两列排 */
   .topbar.menu-open .topbar-actions .btn {
     flex: 1 1 calc(50% - 3px);
     border-color: var(--line); background: var(--panel-2);   /* 面板里给浅边框，别只剩几个字 */
   }
-  /* 语言切换在面板里独占首行，两个按钮各占一半，看着像一组设置项 */
-  .topbar.menu-open .topbar-actions .lang-switch { order: -1; flex: 1 0 100%; }
-  .topbar.menu-open .topbar-actions .lang-switch button { flex: 1; }
 
   /* 平板宽度下章头控件也容易挤，允许折行 */
   .bh-right { flex-wrap: wrap; gap: 8px; }

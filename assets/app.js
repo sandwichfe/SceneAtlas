@@ -70,7 +70,7 @@ const DEFAULT_SETTINGS = () => ({
 
 /* ============ 启动 ============ */
 async function boot() {
-  APP.lang = localStorage.getItem('sceneatlas.lang') === 'zh' ? 'zh' : 'en';
+  APP.lang = localStorage.getItem('sceneatlas.lang') === 'en' ? 'en' : 'zh';   // 默认中文，选过 EN 的沿用
   syncLangSwitch();
   try {
     APP.settings = await API.getSettings();
@@ -620,8 +620,9 @@ function composePrompt(scene) {
   return parts.filter(Boolean).join(zh ? '，' : ', ');
 }
 
+/* 语言开关现在在「设置 → 提示词 / 风格词」页里，弹窗没开时这里只是空跑 */
 function syncLangSwitch() {
-  $$('#langSwitch button').forEach(b => b.classList.toggle('on', b.dataset.lang === APP.lang));
+  $$('#setLang button').forEach(b => b.classList.toggle('on', b.dataset.lang === APP.lang));
   const tag = $('#finalPromptLang');
   if (tag) tag.textContent = isZh() ? '中文' : 'EN';
 }
@@ -2540,6 +2541,12 @@ function openSettings() {
     </div>
 
     <div class="set-pane" data-pane="prompt">
+    <div class="sect-title">最终提示词语言</div>
+    <div class="note">场景和角色都存了中英两份出图串，这里决定「最终提示词」框拼哪一份、复制出去用哪种语言。点一下立即生效，只记在本机浏览器，不写进 settings.json。</div>
+    <div id="setLang" class="lang-switch" style="align-self:flex-start;" title="最终提示词用哪种语言">
+      <button data-lang="zh" class="${isZh() ? 'on' : ''}">中文</button><button data-lang="en" class="${isZh() ? '' : 'on'}">EN</button>
+    </div>
+
     <div class="sect-title">抽取提示词</div>
     <div class="note">以下都是发给模型的原话，可以直接改。占位符必须保留：人物抽取用 <code>{{body}}</code>；场景抽取用 <code>{{title}}</code> <code>{{part_note}}</code> <code>{{body}}</code> <code>{{names}}</code>（角色名单）；出图串补写用 <code>{{items}}</code>；提示词台用 <code>{{limit}}</code> <code>{{body}}</code>。JSON 示例照正常写法即可，不用双写花括号。和默认完全一样的段落不会存盘，改坏了点「恢复默认」。</div>
     <div class="mfield"><label>人物抽取 · 系统提示</label>
@@ -2679,6 +2686,11 @@ function openSettings() {
       m.querySelectorAll('.set-pane').forEach(p => p.classList.toggle('on', p.dataset.pane === b.dataset.tab));
     };
   });
+  // 提示词语言：点一下立即生效并写 localStorage，不跟底部「保存」走
+  m.querySelectorAll('#setLang button').forEach(b => {
+    b.onclick = () => setLang(b.dataset.lang);
+  });
+
   // 换出图方式时跳到对应页，免得改了方式还翻不到要填的配置
   const provBox = m.querySelector('#setProv');
   provBox.onchange = () => {
@@ -3008,7 +3020,6 @@ function bind() {
   });
 
 
-  $$('#langSwitch button').forEach(b => { b.onclick = () => setLang(b.dataset.lang); });
   $('#btnImport').onclick = openImport;
   $('#btnBooks').onclick = openBooks;
   $('#sideBook').onclick = openBooks;
