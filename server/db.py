@@ -124,6 +124,8 @@ CREATE INDEX IF NOT EXISTS idx_snips_chapter ON snips(chapter_id);
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
   scene_id TEXT,
+  snip_id TEXT,
+  kind TEXT,
   status TEXT,
   stage TEXT,
   error TEXT,
@@ -169,6 +171,12 @@ def init():
         if 'kind' not in have:
             c.execute('ALTER TABLE images ADD COLUMN kind TEXT')
         c.execute('CREATE INDEX IF NOT EXISTS idx_images_kind ON images(kind)')
+        # 任务也挂 snip_id / kind：必须排在下面那段修复之前，
+        # 否则老库（jobs 还没有 snip_id）一执行 j.snip_id 就直接 OperationalError。
+        have = {r[1] for r in c.execute('PRAGMA table_info(jobs)')}
+        for col in ('snip_id', 'kind'):
+            if col not in have:
+                c.execute('ALTER TABLE jobs ADD COLUMN %s TEXT' % col)
         # 老数据修复：早期 add_image 漏写 snip_id，选段配图落库后挂不上选段。
         # 用 jobs.image_id 反查补回，并把受影响选段的封面/张数重算一遍。
         fixed = c.execute(
@@ -185,10 +193,6 @@ def init():
         # 老图补来源类型（放在上面 snip_id 修复之后）：挂选段的是选段图，其余是分镜图
         c.execute("UPDATE images SET kind=CASE WHEN snip_id IS NOT NULL THEN 'snip' ELSE 'scene' END "
                   "WHERE kind IS NULL")
-        have = {r[1] for r in c.execute('PRAGMA table_info(jobs)')}
-        for col, kind in (('snip_id', 'TEXT'), ('kind', 'TEXT')):
-            if col not in have:
-                c.execute('ALTER TABLE jobs ADD COLUMN %s %s' % (col, kind))
         # 多作品：老库补 book_id 列，再把没有归属的旧数据挂到第一本书上
         for table in ('chapters', 'scenes', 'characters', 'images', 'snips'):
             have = {r[1] for r in c.execute('PRAGMA table_info(%s)' % table)}
