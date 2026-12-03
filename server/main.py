@@ -427,7 +427,8 @@ def character_del(cid: str):
 # 「补齐外观」的选段来源：纯本地检索全书正文，不调模型。
 # 一个角色常被多个称呼指代，name + aliases 一并参与匹配，命中的段落原文回给前端挑。
 
-OCC_HIT_LIMIT = 12   # 每个角色最多回多少处片段，够挑就行
+OCC_HIT_LIMIT = 12   # 列表页每个角色最多回多少处片段，够看就行
+OCC_PAGE_SIZE = 20   # 出场片段弹窗一页给几段
 OCC_WIN = 110        # 段落过长时，围绕命中点前后各取多少字
 _SENT_END = '。！？!?…”」』\n'
 
@@ -490,6 +491,42 @@ def _collect_occurrences(chs, name_list):
     return count, chapters, hits
 
 
+def _occurrence_page(chs, name_list, offset=0, limit=OCC_PAGE_SIZE):
+    """分页取片段：整本扫一遍，次数和片段总数按全量算，只留 [offset, offset+limit) 这一页。
+    和 _collect_occurrences 的区别是不提前收手，否则翻到后面就没内容了。"""
+    count = 0
+    chapters = []
+    hits = []
+    seen = set()       # (章节, 段落起点)：同一段原文只算一处
+    total = 0
+    for ch in chs:
+        text = ch.get('content') or ''
+        if not text:
+            continue
+        n_here = 0
+        for n in name_list:
+            cnt = text.count(n)
+            if not cnt:
+                continue
+            n_here += cnt
+            pos = text.find(n)
+            while pos >= 0:
+                ps, pe, snip = _piece_at(text, pos, pos + len(n))
+                key = (ch['id'], ps)
+                if snip and key not in seen:
+                    seen.add(key)
+                    if offset <= total < offset + limit:
+                        hits.append({'chapterId': ch['id'], 'idx': ch['idx'], 'title': ch['title'],
+                                     'start': ps, 'end': pe, 'snippet': snip, 'name': n})
+                    total += 1
+                pos = text.find(n, pos + len(n))
+        if n_here:
+            count += n_here
+            chapters.append({'id': ch['id'], 'idx': ch['idx'],
+                             'title': ch['title'], 'count': n_here})
+    return count, chapters, hits, total
+
+
 @app.get('/api/characters/occurrences')
 def character_occurrences():
     """一次扫完全书，返回每个角色的出场次数、涉及章节和若干原文片段。"""
@@ -504,15 +541,31 @@ def character_occurrences():
 
 
 @app.get('/api/characters/occurrences/preview')
-def character_occurrences_preview(name: str = ''):
+def character_occurrences_preview(name: str = '', offset: int = 0, limit: int = OCC_PAGE_SIZE):
     """建卡前的出场预览：只按名字在全书里检索，不落库、不建卡。
-    前端点候选名时先看这个，确认之后才真正建卡。"""
+    前端点候选名时先看这个，确认之后才真正建卡。片段按页给。"""
     name = (name or '').strip()
     if len(name) < 2:
         raise HTTPException(400, '名字太短，先在正文里确认一下')
-    count, chapters, hits = _collect_occurrences(db.list_chapters(), [name])
-    return {'id': '', 'name': name, 'aliases': [], 'count': count,
-            'chapters': chapters, 'hits': hits}
+    offset = max(0, offset)
+    limit = max(1, min(limit, 50))
+    count, chapters, hits, total = _occurrence_page(db.list_chapters(), [name], offset, limit)
+    return {'id': '', 'name': name, 'aliases': [], 'count': count, 'chapters': chapters,
+            'hits': hits, 'total': total, 'offset': offset, 'limit': limit}
+
+
+@app.get('/api/characters/{cid}/occurrences')
+def character_occurrence_page(cid: str, offset: int = 0, limit: int = OCC_PAGE_SIZE):
+    """单个角色的全部出场片段，按页取：弹窗里可以一页页翻完，不再只给前 12 处。"""
+    c = db.get_character_row(cid)
+    if not c:
+        raise HTTPException(404, 'character not found')
+    ch = db.char_out(c)
+    offset = max(0, offset)
+    limit = max(1, min(limit, 50))
+    count, chapters, hits, total = _occurrence_page(db.list_chapters(), _char_names(ch), offset, limit)
+    return {'id': cid, 'name': ch['name'], 'aliases': ch['aliases'], 'count': count,
+            'chapters': chapters, 'hits': hits, 'total': total, 'offset': offset, 'limit': limit}
 
 
 @app.post('/api/characters/{cid}/describe')

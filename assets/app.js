@@ -1817,23 +1817,24 @@ async function pickCandidate(btn, count, m, max) {
 }
 
 /* 还没建卡的候选：弹窗只给人看出场列表，点「加入角色库」才真的落库 */
-async function openCharCandidate(name, count, m, max) {
-  let st;
-  try {
-    st = await API.charOccPreview(name);
-  } catch (e) { toast(e.message, 'err'); return; }
-  const note = st.count
-    ? `全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。确认没问题就加入角色库，外观之后在列表里挑原文补。`
-    : '正文里没直接搜到这个称呼，可能是别名或叙述里换过叫法，可以加进库再手动补别名。';
-  openModal(`出场 · ${st.name}`, `
-    <div class="note">${note}</div>
-    ${occListHtml(st, false)}`, [
-    { text: '取消', act: closeModal },
-    { text: '加入角色库', primary: true, act: () => {
-      closeModal();
-      addCharFromScene(name, count || st.count, m, max);
-    } },
-  ], 'wide');
+function openCharCandidate(name, count, m, max) {
+  openOccModal({
+    title: `出场 · ${name}`,
+    name,
+    selectable: false,
+    loadPage: offset => API.charOccPreview(name, offset, OCC_PAGE_SIZE),
+    note: st => st.count
+      ? `全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。确认没问题就加入角色库，外观之后在列表里挑原文补。`
+      : '正文里没直接搜到这个称呼，可能是别名或叙述里换过叫法，可以加进库再手动补别名。',
+    buttons: (picked, getData) => [
+      { text: '取消', act: closeModal },
+      { text: '加入角色库', primary: true, act: () => {
+        const d = getData() || {};
+        closeModal();
+        addCharFromScene(name, count || d.count, m, max);
+      } },
+    ],
+  });
 }
 
 async function loadOccurrences(m) {
@@ -1863,19 +1864,100 @@ function splitAliases(v) {
   return (v || '').split(/[,，、;；\s]+/).map(s => s.trim()).filter(Boolean);
 }
 
-/* 出场片段列表：selectable=要挑段给 AI 看，否则只是给人过一眼 */
-function occListHtml(st, selectable) {
-  const hits = st.hits || [];
-  if (!hits.length) return '<div class="note">正文里没取到片段，换个别名再试</div>';
-  const tag = selectable ? 'label' : 'div';
-  return `<div class="occ-list">${hits.map((h, i) => `
-      <${tag} class="occ-item${selectable ? '' : ' static'}">
-        ${selectable ? `<input type="checkbox" value="${i}" ${i === 0 ? 'checked' : ''}>` : ''}
+const OCC_PAGE_SIZE = 20;   // 出场片段弹窗一页给几段
+
+/* 出场片段弹窗：片段按页从后端取，勾选状态按「章节+位置」记，翻页不丢。
+   cfg: { title, name, selectable, loadPage(offset), note(st)|string, buttons(picked, getData) } */
+function openOccModal(cfg) {
+  const picked = new Map();   // key -> 片段，跨页保留
+  let items = [];
+  let last = null;            // 最近一页的返回，含 count / total
+  const box = openModal(cfg.title, `
+    <div class="note" data-note>正在统计出场…</div>
+    <div class="occ-list" data-list></div>
+    <div class="occ-pager" data-pager></div>`, cfg.buttons(picked, () => last), 'wide');
+  const noteEl = box.querySelector('[data-note]');
+  const listEl = box.querySelector('[data-list]');
+  const pagerEl = box.querySelector('[data-pager]');
+  const keyOf = h => h.chapterId + ':' + h.start;
+
+  function paintList() {
+    if (!items.length) {
+      listEl.innerHTML = '<div class="note">正文里没取到片段，换个别名再试</div>';
+      return;
+    }
+    const tag = cfg.selectable ? 'label' : 'div';
+    listEl.innerHTML = items.map((h, i) => `
+      <${tag} class="occ-item${cfg.selectable ? '' : ' static'}">
+        ${cfg.selectable ? `<input type="checkbox" value="${i}" ${picked.has(keyOf(h)) ? 'checked' : ''}>` : ''}
         <div class="occ-body">
-          <div class="occ-ch">${esc(h.title)}${h.name !== st.name ? ' · 以「' + esc(h.name) + '」出现' : ''}</div>
+          <div class="occ-ch">${esc(h.title)}${h.name !== cfg.name ? ' · 以「' + esc(h.name) + '」出现' : ''}</div>
           <div class="occ-txt">${esc(h.snippet)}</div>
         </div>
-      </${tag}>`).join('')}</div>`;
+      </${tag}>`).join('');
+    if (!cfg.selectable) return;
+    listEl.querySelectorAll('input[type=checkbox]').forEach(inp => {
+      inp.onchange = () => {
+        const h = items[+inp.value];
+        if (!h) return;
+        if (inp.checked) picked.set(keyOf(h), h); else picked.delete(keyOf(h));
+        inp.parentElement.classList.toggle('on', inp.checked);
+        paintPager();   // 顺带刷新「已勾 N」
+      };
+      inp.parentElement.classList.toggle('on', inp.checked);
+    });
+  }
+
+  function paintPager() {
+    const total = last ? last.total || 0 : 0;
+    if (!total) { pagerEl.innerHTML = ''; return; }
+    const pages = Math.max(1, Math.ceil(total / OCC_PAGE_SIZE));
+    const cur = Math.floor((last.offset || 0) / OCC_PAGE_SIZE) + 1;
+    const nav = pages > 1 ? `
+      <button class="btn ghost" data-prev ${cur <= 1 ? 'disabled' : ''}>上一页</button>` : '';
+    const nav2 = pages > 1 ? `
+      <button class="btn ghost" data-next ${cur >= pages ? 'disabled' : ''}>下一页</button>` : '';
+    const jump = pages > 1 ? `
+      <span class="occ-jump">跳至 <input type="number" min="1" max="${pages}" value="${cur}" data-page> 页
+        <button class="btn ghost" data-go>跳转</button></span>` : '';
+    pagerEl.innerHTML = `${nav}
+      <span class="occ-page-info">第 ${cur} / ${pages} 页 · 共 ${total} 段${picked.size ? ` · 已勾 ${picked.size}` : ''}</span>${nav2}${jump}`;
+    const prevBtn = pagerEl.querySelector('[data-prev]');
+    const nextBtn = pagerEl.querySelector('[data-next]');
+    if (prevBtn) prevBtn.onclick = () => load(Math.max(0, (last.offset || 0) - OCC_PAGE_SIZE));
+    if (nextBtn) nextBtn.onclick = () => load((last.offset || 0) + OCC_PAGE_SIZE);
+    const pageInp = pagerEl.querySelector('[data-page]');
+    const goBtn = pagerEl.querySelector('[data-go]');
+    if (!pageInp || !goBtn) return;
+    const go = () => {
+      const v = Math.min(pages, Math.max(1, parseInt(pageInp.value, 10) || 1));
+      if (v === cur) { pageInp.value = v; return; }
+      load((v - 1) * OCC_PAGE_SIZE);
+    };
+    goBtn.onclick = go;
+    pageInp.onkeydown = e => { if (e.key === 'Enter') go(); };
+  }
+
+  async function load(offset) {
+    listEl.innerHTML = '<div class="note">正在检索原文…</div>';
+    pagerEl.innerHTML = '';
+    try {
+      last = await cfg.loadPage(Math.max(0, offset));
+    } catch (e) {
+      listEl.innerHTML = `<div class="note">${esc(e.message)}</div>`;
+      return;
+    }
+    items = last.hits || [];
+    noteEl.innerHTML = typeof cfg.note === 'function' ? cfg.note(last) : cfg.note;
+    // 第一页默认勾第一次出场那段：正面描写通常最全
+    if (cfg.selectable && !picked.size && !(last.offset || 0) && items.length) {
+      picked.set(keyOf(items[0]), items[0]);
+    }
+    paintList();
+    paintPager();
+  }
+
+  load(0);
 }
 
 /* 挑原文片段：默认勾第一次出场那段，通常正面描写最全 */
@@ -1883,20 +1965,23 @@ function openCharOccurrences(c) {
   const st = APP.charOcc.get(c.id);
   if (!st) { toast('还在统计出场，稍等一下再点', 'err'); return; }
   if (!st.count) { toast('正文里没搜到这个名字，先把别名补上再试', 'err'); return; }
-  const hits = st.hits || [];
-  openModal(`出场 · ${st.name}`, `
-    <div class="note">全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。挑 1~3 段最能说明长相的原文（第一次出场通常最全），AI 只按选中的段落写外观。</div>
-    ${occListHtml(st, true)}`, [
-    { text: '取消', act: closeModal },
-    { text: '让 AI 写外观', primary: true, act: box => {
-      const picked = Array.from(box.querySelectorAll('.occ-list input:checked'))
-        .map(x => hits[+x.value]).filter(Boolean);
-      if (!picked.length) { toast('先勾选至少一段原文', 'err'); return; }
-      if (picked.length > 4) { toast('最多选 4 段，段落太多容易揉成四不像', 'err'); return; }
-      closeModal();
-      openCharDescribe(c, picked);
-    } },
-  ], 'wide');
+  openOccModal({
+    title: `出场 · ${st.name}`,
+    name: st.name,
+    selectable: true,
+    loadPage: offset => API.charOccPage(c.id, offset, OCC_PAGE_SIZE),
+    note: `全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。挑 1~3 段最能说明长相的原文（第一次出场通常最全），AI 只按选中的段落写外观。`,
+    buttons: picked => [
+      { text: '取消', act: closeModal },
+      { text: '让 AI 写外观', primary: true, act: () => {
+        const chosen = Array.from(picked.values());
+        if (!chosen.length) { toast('先勾选至少一段原文', 'err'); return; }
+        if (chosen.length > 4) { toast('最多选 4 段，段落太多容易揉成四不像', 'err'); return; }
+        closeModal();
+        openCharDescribe(c, chosen);
+      } },
+    ],
+  });
 }
 
 // 外观六项：顺序就是弹窗里的顺序
