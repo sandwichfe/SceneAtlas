@@ -2358,7 +2358,10 @@ function openSnipPanel(info) {
     <div class="snip-quote">${esc(info.text)}</div>
     <div class="mfield">
       <label>出图提示词<span class="lab-hint">不会自动调模型，点按钮才写；也可以自己填</span></label>
-      <button class="mini-btn" id="snipAi" style="align-self:flex-start;">AI 写提示词</button>
+      <div style="display:flex;gap:10px;">
+        <button class="mini-btn" id="snipAi">AI 写提示词</button>
+        <button class="mini-btn" id="snipFill" title="把上面选中的原文填进中文出图串">用原文填入</button>
+      </div>
     </div>
     <div class="mfield"><label>中文出图串</label><textarea id="snipZh" rows="4" placeholder="留空就只用另一种语言的串"></textarea></div>
     <div class="mfield"><label>英文出图串</label><textarea id="snipEn" rows="4" placeholder="留空就只用另一种语言的串"></textarea></div>
@@ -2397,6 +2400,15 @@ function openSnipPanel(info) {
       }
     } },
   ]);
+
+  // 直接把选中的原文塞进中文出图串；已有内容就续在后面，别把用户敲的冲掉
+  m.querySelector('#snipFill').onclick = () => {
+    const ta = m.querySelector('#snipZh');
+    const src = String(info.text || '').replace(/\s+/g, ' ').trim();
+    ta.value = ta.value.trim() ? ta.value.trimEnd() + '，' + src : src;
+    ta.focus();
+    ta.selectionStart = ta.selectionEnd = ta.value.length;
+  };
 
   // 只有点了「AI 写提示词」才请求模型；不点就纯手工填，直接出图
   const aiBtn = m.querySelector('#snipAi');
@@ -2452,6 +2464,12 @@ async function renderSnipGrid(host, ch, seq) {
       const img = el('img');
       img.src = '/api/images/' + sp.latestImageId + '/thumb';
       img.loading = 'lazy';
+      img.title = '点击查看大图';
+      // 点缩略图先弹大图，点卡片其他地方才是进选段详情
+      img.onclick = e => {
+        e.stopPropagation();
+        previewImage('/api/images/' + sp.latestImageId + '/file', sp.prompt || sp.text);
+      };
       const ph = card.querySelector('.ph');
       if (ph) ph.remove();
       card.querySelector('.sc-thumb').appendChild(img);
@@ -2470,7 +2488,7 @@ async function openSnipDetail(sp) {
     <div class="mfield"><label>提示词 · 改完点「再出一张」</label><textarea id="snipEdit" rows="4">${esc(sp.prompt)}</textarea></div>
     <div class="snip-shots">${imgs.map(im => `
       <div class="snip-shot">
-        <img src="${im.thumbUrl}" alt="">
+        <img src="${im.thumbUrl}" alt="" data-shot="${im.id}" title="点击查看大图">
         <button class="mini-btn" data-pick="${im.id}" ${sp.latestImageId === im.id ? 'disabled' : ''}>
           ${sp.latestImageId === im.id ? '当前使用' : '用这张'}
         </button>
@@ -2511,6 +2529,14 @@ async function openSnipDetail(sp) {
       }
     } },
   ]);
+
+  // 点图弹大图：和分镜图共用同一套预览
+  box.querySelectorAll('[data-shot]').forEach(im => {
+    im.onclick = () => {
+      const rec = imgs.find(x => x.id === im.dataset.shot);
+      if (rec) previewImage(rec.url, sp.prompt || sp.text);
+    };
+  });
 
   // 「用这张」：只改展示用的那张，历史图都留着
   box.querySelectorAll('[data-pick]').forEach(b => {

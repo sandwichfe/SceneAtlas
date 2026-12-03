@@ -559,6 +559,8 @@ mark.hl.on::before { color: #fff; }
 .snip-shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .snip-shot { display: flex; flex-direction: column; gap: 6px; }
 .snip-shot img { width: 100%; border-radius: 8px; border: 1px solid var(--line); display: block; }
+/* 选段配图：缩略图和详情里的图都能点开大图，给个手型提示 */
+.snip-card .sc-thumb img, .snip-shot img { cursor: zoom-in; }
 .modal-head {
   padding: 15px 18px; border-bottom: 1px solid var(--line);
   display: flex; align-items: center; justify-content: space-between;
