@@ -643,6 +643,11 @@ mark.hl.on::before { color: #fff; }
   .board-empty { inset: 120px 0 0 206px; }
   /* 右边栏开着时工作台会变窄，原文旁的分镜目录跟着收一收 */
   .reader-side { flex-basis: 240px; }
+  /* 章头控件在这个宽度也容易挤，允许折行 */
+  .bh-right { flex-wrap: wrap; gap: 8px; }
+  /* 顶栏想把那排按钮留住，就得让品牌副标题和作品名让出宽度 */
+  .bsub, .ver { display: none; }
+  .proj-title { min-width: 0; }
 }
 @media (max-width: 1000px) {
   .layout, .layout.inspecting { grid-template-columns: 180px minmax(0, 1fr); }
@@ -655,7 +660,7 @@ mark.hl.on::before { color: #fff; }
   .bsub { display: none; }
 }
 
-/* ---------- 窄屏顶栏（≤1240）：桌面那排按钮放不下，先收进「更多」菜单 ---------- */
+/* ---------- 窄屏顶栏（≤960）：放不下那排按钮了，才收进「更多」菜单 ---------- */
 /* 这两个按钮只在窄屏出现，桌面一律隐藏 */
 .drawer-btn, .more-btn { display: none; }
 .drawer-mask {
@@ -663,7 +668,7 @@ mark.hl.on::before { color: #fff; }
   background: rgba(27,26,23,.38); display: none;
 }
 
-@media (max-width: 1240px) {
+@media (max-width: 960px) {
   /* 品牌区瘦身，作品名吃掉剩余宽度，其余按钮收进「更多」 */
   .topbar { gap: 8px; padding: 0 10px; }
   .bsub, .ver { display: none; }
