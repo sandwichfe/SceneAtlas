@@ -10,8 +10,10 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 import uuid
+from collections import Counter
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -495,8 +497,11 @@ async def character_describe(cid: str, req: Request):
         raise HTTPException(400, str(e))
 
 
-SCAN_SAMPLE_CHAPTERS = 6    # 抽几章给模型看
-SCAN_SAMPLE_CHARS = 3000    # 每章只取开头多少字
+SCAN_PER_CHAPTER = 50        # 每多少章取一个采样点
+SCAN_MIN_SEGMENTS = 12       # 章节少的书也至少抽这么多
+SCAN_MAX_SEGMENTS = 80       # 上限：再多，命中率的提升也抵不过请求量
+SCAN_SAMPLE_CHARS = 3000     # 每段只取开头多少字
+SCAN_BATCH_SEGMENTS = 3      # 一次请求最多喂几段：段数少，单次思考就短，失败损失也小
 SCAN_MIN_CHAPTER_CHARS = 500  # 再短的基本是封面/目录/说明，不当正文抽样
 # 标题里带这些词的章节也不是正文：感言、请假条、完本后记之类
 _SKIP_TITLE_WORDS = ('感言', '说明', '请假', '目录', '公告', '作品相关', '完本', '后记')
@@ -508,14 +513,21 @@ def _is_body_chapter(ch):
     return len(ch.get('content') or '') >= SCAN_MIN_CHAPTER_CHARS
 
 
-def _scan_samples(chs, k=SCAN_SAMPLE_CHAPTERS):
+def _scan_plan(n_chapters):
+    """采样点数跟着章节数走：每 50 章一个点，夹在 12~80 之间。
+    固定段数在长书上必然漏人；无上限又会把上下文撑爆，所以定上限再分批发。"""
+    k = (n_chapters + SCAN_PER_CHAPTER - 1) // SCAN_PER_CHAPTER
+    return max(SCAN_MIN_SEGMENTS, min(SCAN_MAX_SEGMENTS, k))
+
+
+def _scan_samples(chs, k=None):
     """均匀抽章节：先剔掉封面/感言/请假这类非正文，再在正文里等距取样。
     等距取到最后一章，避免样本全挤在书的前半段。"""
     body = [ch for ch in chs if _is_body_chapter(ch)]
     if not body:
         body = chs
     n = len(body)
-    k = max(1, min(k, n))
+    k = max(1, min(k or _scan_plan(n), n))
     if k == 1:
         picks = [0]
     else:
@@ -525,47 +537,191 @@ def _scan_samples(chs, k=SCAN_SAMPLE_CHAPTERS):
              'text': (body[i].get('content') or '')[:SCAN_SAMPLE_CHARS]} for i in picks]
 
 
-def _count_names_in_book(names, chs):
-    """全书字面计数：名字发现靠抽样，出现次数靠这一步，覆盖全书。"""
-    stats = {n: {'name': n, 'count': 0, 'chapters': []} for n in names}
+# 启发式召回：小说里「名字 + 说话动词」是最密集的指代方式，用它从全书捞候选，零 token。
+# 噪声交给两道闸门：全书出现次数下限，以及让模型确认一次。
+_SAY_VERB = r'(?:说道|问道|笑道|喊道|答道|叹道|叫道|骂道|沉声道|低声道|轻声道|淡淡道|点头道|摇头道)'
+_NAME_SAY = re.compile(r'([\u4e00-\u9fa5]{2,4})' + _SAY_VERB)
+_LEAD_CHARS = '对和跟向朝与给冲被让把将同于'   # "对陈平安说道" 会把介词一起抓进来
+_NAME_STOP = {
+    '众人', '大家', '所有人', '旁白', '有人', '对方', '两人', '三人', '那人', '这人',
+    '男人', '女人', '少年', '少女', '老人', '孩子', '老者', '汉子', '妇人', '青年',
+    '他们', '她们', '我们', '你们', '自己', '此时', '然后', '忽然', '顿时', '终于',
+    # 副词 / 动作短语：它们经常紧挨着"说道"，会被一起抓进来
+    '轻声', '低声', '沉声', '大声', '小声', '冷笑', '苦笑', '微笑', '嗤笑', '哈哈',
+    '缓缓', '淡淡', '轻轻', '冷冷', '随口', '好奇', '突然', '连忙', '急忙', '不禁',
+    '点头', '摇头', '开口', '转头', '继续', '咧嘴', '自顾', '只是', '左右',
+    '顿了顿', '想了想', '摇了摇', '忍不住', '自顾自', '试探性', '直截了当',
+    '压低嗓音', '小心翼翼', '以心声', '忍不住', '小心', '道士', '和尚', '少年郎',
+    '硬着头皮', '一本正经', '老老实实', '扯开嗓子', '开门见山', '壮起胆子',
+    '皮笑肉不', '老实实回', '白发童子', '以心声笑',
+}
+# 尾巴上黏着的副词/动作："平安突然说道" → 抓成"平安突然"，去掉尾巴才是名字
+_TAIL_WORDS = ('突然', '摇头', '点头', '好奇', '继续', '转头', '开口', '反问', '追问',
+               '笑道', '说道', '问道', '轻声', '低声', '沉声', '大声', '小声',
+               '冷笑', '苦笑', '微笑', '缓缓', '淡淡', '轻轻', '随口', '出声',
+               '心声', '翼翼', '起来', '之后', '一句', '两句', '试探性', '自顾自')
+SCAN_GUESS_MIN = 5     # 启发式候选在全书写法出现至少这么多次才留下
+SCAN_GUESS_CAP = 400   # 最多拿多少个候选去让模型确认，控制提示词长度
+# 普通词的判别器：「还是说道」偶尔出现，但"还是"全书到处都是。
+# 全文出现次数 ÷ 说话次数，人名的比值一般在 10~30，副词/名词轻松破百。
+SCAN_GUESS_RATIO = 40
+
+
+def _clean_guess(n):
+    """去掉尾巴上黏的副词，把"平安突然"还原成"平安"。"""
+    for w in _TAIL_WORDS:
+        if n.endswith(w) and len(n) - len(w) >= 2:
+            return n[:-len(w)]
+    return n
+
+
+def _prune_guess(items):
+    """候选互相包含时丢掉"黏了副词"的那些：
+    '陈平安微' 296 次、'陈平安' 4906 次 → 前者是后者多截一个字，扔掉。"""
+    keep = []
+    for name, c in items:
+        if any(other != name and other in name and cc >= c * 2 for other, cc in items):
+            continue
+        keep.append((name, c))
+    return keep
+
+
+def _guess_names(chs):
+    """按「名字 + 说话动词」抓候选，返回 [(名字, 次数)]，按次数降序。"""
+    cnt = Counter()
+    for ch in chs:
+        text = ch.get('content') or ''
+        if not text:
+            continue
+        for m in _NAME_SAY.finditer(text):
+            n = m.group(1)
+            if n and n[0] in _LEAD_CHARS:
+                n = n[1:]
+            n = _clean_guess(n)   # "平安突然" → "平安"
+            if 2 <= len(n) <= 4 and '的' not in n and n not in _NAME_STOP:
+                cnt[n] += 1
+    # 先多留点候选再裁剪，免得真名在裁剪前就被截断丢掉
+    raw = [(n, c) for n, c in cnt.most_common() if c >= SCAN_GUESS_MIN]
+    raw = _prune_guess(raw[:SCAN_GUESS_CAP * 2])
+
+    # 再用「全文次数 ÷ 说话次数」把普通词筛掉：人名一直以同一个称呼登场，
+    # 副词和名词（还是、已经、说道）则撒得到处都是，比值会畸高。
+    names = [n for n, _ in raw]
+    total = Counter()
     for ch in chs:
         text = ch.get('content') or ''
         if not text:
             continue
         for n in names:
+            total[n] += text.count(n)
+    return [(n, c) for n, c in raw if total[n] <= c * SCAN_GUESS_RATIO][:SCAN_GUESS_CAP]
+
+
+def _count_names_in_book(names, chs):
+    """全书字面计数：名字发现靠抽样，出现次数靠这一步，覆盖全书。
+    名单里互为子串时（"陈平安" 和 "平安"），长名字先统计再占位替换，
+    否则"平安"会把"陈平安"里的两个字也数一遍。"""
+    stats = {n: {'name': n, 'count': 0, 'chapters': []} for n in names}
+    ordered = sorted(names, key=len, reverse=True)
+    # 统计完"含有别人的长名字"之后把它挖掉，短名字就不会重复数到它的字数。
+    # 只挑这类名字做替换，大多数情况下零额外开销。
+    mask_after = {m for m in names if any(m != n and n in m for n in names)}
+    for ch in chs:
+        text = ch.get('content') or ''
+        if not text:
+            continue
+        for n in ordered:
             c = text.count(n)
-            if not c:
-                continue
-            stats[n]['count'] += c
-            stats[n]['chapters'].append({'idx': ch['idx'], 'title': ch['title'], 'count': c})
+            if c:
+                stats[n]['count'] += c
+                stats[n]['chapters'].append({'idx': ch['idx'], 'title': ch['title'], 'count': c})
+            if n in mask_after:
+                text = text.replace(n, '\x00')
     return sorted((v for v in stats.values() if v['count']), key=lambda x: -x['count'])
 
 
 @app.post('/api/characters/scan')
 async def characters_scan(req: Request):
-    """抽样几章让模型只输出人名，再到全书正文里做字面计数。
-    名字发现是抽样的（成本极低），出现次数是全书精确的（本地检索）。"""
+    """抽样若干章节让模型只输出人名，再到全书正文里做字面计数。
+    段数按章节数自动定（每 50 章一个采样点，12~80 段），分批发避免上下文超限。
+    名字发现是抽样的，出现次数是全书精确的（本地检索）。"""
     body = await req.json()
     chs = db.list_chapters()
     if not chs:
         raise HTTPException(400, '还没有导入正文')
-    samples = _scan_samples(chs, int(body.get('chapters') or SCAN_SAMPLE_CHAPTERS))
+    samples = _scan_samples(chs, body.get('chapters') or None)
     if not samples:
         raise HTTPException(400, '没有取到正文样本')
 
+    cfg = load_settings()['llm']
     st, note = start_extract_log('__scan__')
-    try:
-        names = await llm.scan_names(load_settings()['llm'], samples, progress=note)
-    except Exception as e:
-        note('中断：%s' % e)
+    note('全书 %d 章 → 抽 %d 段，每段取开头 %d 字' % (len(chs), len(samples), SCAN_SAMPLE_CHARS))
+
+    # 分批喂模型：一次塞太多段会撑爆上下文，也看不出进度。
+    # 单批失败（模型复读把输出额度耗尽）只跳过这一批，前面攒到的名字照样用。
+    names, seen = [], set()
+    batches = (len(samples) + SCAN_BATCH_SEGMENTS - 1) // SCAN_BATCH_SEGMENTS
+    step = -(-len(samples) // batches)   # 段数均摊到各批，避免最后一批只剩孤零零一段
+
+    async def scan_part(part):
+        try:
+            return await llm.scan_names(cfg, part)
+        except Exception as e:
+            note('  这批失败：%s' % e)
+        if len(part) == 1:
+            note('  跳过 %s' % (part[0].get('title') or ''))
+            return []
+        # 整批跑飞时改成逐段重试：输入越短，思考越短，通常能救回来
+        note('  改成逐段重试')
+        out = []
+        for one in part:
+            title = one.get('title') or ''
+            try:
+                got = await llm.scan_names(cfg, [one])
+                out += got
+                note('  %s · %d 个名字' % (title, len(got)))
+            except Exception as e:
+                note('  跳过 %s：%s' % (title, e))
+        return out
+
+    for i in range(batches):
+        part = samples[i * step:(i + 1) * step]
+        note('第 %d/%d 批 · %s' % (i + 1, batches, '、'.join(s['title'] for s in part)))
+        for n in await scan_part(part):
+            if n not in seen:
+                seen.add(n)
+                names.append(n)
+        note('累计 %d 个候选名字' % len(names))
+    if not names:
+        note('抽样没拿到名字，继续走台词召回')
+
+    # 启发式召回：把抽样没碰到、但有台词的角色补进来
+    note('启发式召回：扫全书「名字 + 说话动词」…')
+    guessed = _guess_names(chs)
+    fresh = [n for n, _ in guessed if n not in seen]
+    note('抓到 %d 个高频候选，其中 %d 个是新的' % (len(guessed), len(fresh)))
+    if fresh:
+        note('让模型确认这批候选里哪些是人名…')
+        try:
+            for n in await llm.confirm_names(cfg, fresh):
+                if n not in seen:
+                    seen.add(n)
+                    names.append(n)
+            note('确认后累计 %d 个候选名字' % len(names))
+        except Exception as e:
+            # 确认失败就别往里塞，免得噪声污染排名
+            note('确认失败，只用抽样结果：%s' % e)
+
+    if not names:
         st['running'] = False
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, '没扫到任何人物：AI 接口可能不可用，看「调用过程」里的报错')
 
     note('开始全书计数：%d 个名字 × %d 章' % (len(names), len(chs)))
     items = _count_names_in_book(names, chs)
     note('完成：%d 个名字在正文里出现过' % len(items))
     st['running'] = False
-    return {'items': items, 'samples': [s['title'] for s in samples]}
+    return {'items': items, 'samples': [s['title'] for s in samples],
+            'segments': len(samples), 'guessed': len(guessed)}
 
 
 @app.post('/api/characters/{cid}/ref')

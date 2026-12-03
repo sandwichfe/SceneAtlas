@@ -1513,7 +1513,7 @@ function renderScanBlock(m, list) {
   const box = el('div', 'char-suggest scan');
   box.innerHTML = `
     <div class="cs-head">全书扫描到 <b>${todo.length}</b> 个人物没建卡
-      <span class="cs-tip">样本 ${APP.charScanSamples.length} 章 · 次数按全书正文统计</span>
+      <span class="cs-tip">抽样 ${APP.charScanSamples.length} 章 + 台词召回 · 次数按全书统计</span>
       <label class="cs-min">只看
         <select id="scanMin">
           ${[1, 2, 5, 10].map(v => `<option value="${v}"${v === min ? ' selected' : ''}>≥${v} 次</option>`).join('')}

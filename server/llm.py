@@ -91,7 +91,8 @@ CHAR_FILL_USER = """下面是一个角色在原文里的几段描写。归纳出
 
 # 人物扫描：只让模型从抽样片段里挑名字，输出极短。
 # 频次不靠模型，拿到名单后在全书正文里做字面计数，覆盖率和精度都靠这一步。
-SCAN_SYS = """你是小说人物识别员。只能使用给定片段里出现的信息，输出合法 JSON，不要任何解释文字。"""
+SCAN_SYS = """你是小说人物识别员。只能使用给定片段里出现的信息，输出合法 JSON。
+不要复述片段原文，不要点评，不要解释，直接给 JSON。"""
 
 SCAN_USER = """下面是同一本小说不同章节的片段。找出其中出现或被提到的人物名字。
 
@@ -116,7 +117,8 @@ async def scan_names(llm, samples, progress=None):
     content = await chat(llm, [
         {'role': 'system', 'content': SCAN_SYS},
         {'role': 'user', 'content': _fill(SCAN_USER, '人物扫描', body=body)},
-    ], temperature=0.1)
+    # 思考也算在 max_tokens 里，给足额度；批小 + 逐段重试兜住跑飞的情况
+    ], temperature=0.1, max_tokens=16384)
     data = parse_loose(content)
     raw = data.get('names') if isinstance(data, dict) else data
     out = []
@@ -127,6 +129,35 @@ async def scan_names(llm, samples, progress=None):
             out.append(n)
     _note(progress, '模型给出 %d 个候选名字' % len(out))
     return out
+
+
+# 启发式召回会把「缓缓」「点了点头」这类短语一起抓进来，让它过一遍模型剔除。
+# 输入是几百个词的短列表，输出只有名字，成本可以忽略。
+SCAN_CONFIRM_USER = """下面是从小说里按「名字 + 说话动词」自动抓出来的候选词，里面混着副词、动作短语和普通名词。
+
+只挑出真正的人物名字，输出 JSON：
+{"names":["..."]}
+
+判断标准：
+- 像人的姓名或固定称呼：陈平安、宋集薪、老周、阿良
+- 副词和动作（缓缓、淡淡、轻轻、点了点头）、普通名词（视线、声音、院子）都不算
+- 拿不准的不要写
+
+候选：
+{{body}}"""
+
+
+async def confirm_names(llm, words):
+    """把启发式抓到的候选词过一遍模型，剔除不是人名的。"""
+    if not words:
+        return []
+    content = await chat(llm, [
+        {'role': 'system', 'content': SCAN_SYS},
+        {'role': 'user', 'content': _fill(SCAN_CONFIRM_USER, '人物确认', body='、'.join(words))},
+    ], temperature=0.1, max_tokens=4096)
+    data = parse_loose(content)
+    raw = data.get('names') if isinstance(data, dict) else data
+    return [str(n or '').strip() for n in (raw or []) if str(n or '').strip()]
 
 
 SCENE_SYS = """你是小说分镜师。把一章正文切成连贯的镜头，输出合法 JSON，不要任何解释。
