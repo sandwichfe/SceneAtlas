@@ -8,6 +8,10 @@ const APP = {
   scenes: [],
   characters: [],
   curChapter: null,
+  chapterText: new Map(),   // 章节正文缓存：列表只拿元信息，点开哪章才拉正文
+  view: null,      // 右侧面板显示什么：null=默认（有分镜看分镜，没分镜看原文）| 'scenes' | 'text'
+  boardSeq: 0,     // 右侧渲染序号：异步填内容时用来丢弃过期结果
+  boardChId: null, // 右侧上一次渲染的是哪一章：换章时把滚动条拉回顶部
   curScene: null,
   urlCache: new Map(),
   latestImg: new Map(),
@@ -35,7 +39,7 @@ function toast(msg, kind) {
 
 /* 设置以后端为准（密钥不出服务端），这里只保留一份结构兜底 */
 const DEFAULT_SETTINGS = () => ({
-  llm: { baseUrl: '', apiKey: '', model: '', hasKey: false },
+  llm: { baseUrl: '', apiKey: '', model: '', hasKey: false, prompts: {} },
   style: '',
   styleZh: '',
   image: {
@@ -86,7 +90,11 @@ async function boot() {
 /* 读取当前作品的全部数据（切换作品后就靠它整体换血） */
 async function loadBookData() {
   APP.characters = await Store.all('characters');
-  APP.chapters = (await Store.all('chapters')).sort((a, b) => a.idx - b.idx);
+  // 只取章节元信息，正文等真正要看那一章时再拉，避免整本小说一次性灌进浏览器
+  APP.chapters = (await Store.listChapters()).sort((a, b) => a.idx - b.idx);
+  APP.chapterText.clear();
+  APP.view = null;     // 换书 / 换内容后回到默认展示
+  APP.boardChId = null;   // 下次渲染必定算换章，滚动位置跟着回顶
   APP.scenes = await Store.all('scenes');
   APP.curChapter = APP.chapters[0] || null;
   restoreChapter();
@@ -94,6 +102,23 @@ async function loadBookData() {
   APP.urlCache.clear();
   APP.meta = { title: APP.book ? APP.book.title : (APP.meta.title || '') };
   $('#projTitle').value = APP.meta.title || '';
+  warmChapterText();
+}
+
+/* 先把当前章节的正文拉下来，右侧面板一打开就有内容；失败了也不影响用 */
+function warmChapterText() {
+  if (APP.curChapter) loadChapterContent(APP.curChapter).catch(() => { /* 用的时候会再试一次 */ });
+}
+
+/* 取某章正文：内存里没有就向后端要一次，之后挂在对象和缓存上复用 */
+async function loadChapterContent(ch) {
+  if (!ch) return '';
+  if (APP.chapterText.has(ch.id)) return APP.chapterText.get(ch.id);
+  const full = await Store.getChapter(ch.id);
+  const text = (full && full.content) || '';
+  APP.chapterText.set(ch.id, text);
+  ch.content = text;   // 附回章节对象，导出/提示词台等地方直接用
+  return text;
 }
 
 /* 记住每本作品上次读到的章节，切回来时接着看 */
@@ -159,8 +184,19 @@ function render() {
   renderInspector();
 }
 
+/* 按章节分组索引：章节多时每次都全量 filter + sort 会明显卡，这里建一次缓存复用 */
+let sceneIdx = null, sceneIdxSrc = null, sceneIdxLen = -1;
 function scenesOf(chapterId) {
-  return APP.scenes.filter(s => s.chapterId === chapterId).sort((a, b) => a.order - b.order);
+  if (!sceneIdx || sceneIdxSrc !== APP.scenes || sceneIdxLen !== APP.scenes.length) {
+    const map = new Map();
+    APP.scenes.forEach(s => {
+      const arr = map.get(s.chapterId);
+      if (arr) arr.push(s); else map.set(s.chapterId, [s]);
+    });
+    map.forEach(arr => arr.sort((a, b) => a.order - b.order));
+    sceneIdx = map; sceneIdxSrc = APP.scenes; sceneIdxLen = APP.scenes.length;
+  }
+  return sceneIdx.get(chapterId) || [];
 }
 
 function renderSidebar() {
@@ -183,22 +219,61 @@ function renderSidebar() {
         ${ss.length ? `<span>${ss.length} 场</span>` : ''}
         ${withImg ? `<span class="done">${withImg} 图</span>` : ''}
       </span>`;
-    li.onclick = () => { APP.curChapter = ch; APP.curScene = null; rememberChapter(); render(); };
+    li.onclick = () => gotoChapter(ch);
     ul.appendChild(li);
   });
+}
+
+/* 切章：换当前章 + 清选中 + 记进度，侧栏跟着把当前章滚进可见区 */
+function gotoChapter(ch) {
+  if (!ch || (APP.curChapter && APP.curChapter.id === ch.id)) return;
+  APP.curChapter = ch;
+  APP.curScene = null;
+  rememberChapter();
+  render();
+  const li = $('#chapterList li.active');
+  if (li) li.scrollIntoView({ block: 'nearest' });
+}
+
+/* 上一章 / 下一章：到边界就不动 */
+function jumpChapter(delta) {
+  const i = APP.chapters.findIndex(c => APP.curChapter && c.id === APP.curChapter.id);
+  if (i < 0) return;
+  const t = APP.chapters[i + delta];
+  if (t) gotoChapter(t);
+}
+
+/* 右侧现在该显示什么：手动切过就听用户的，否则有分镜看分镜、没分镜铺原文 */
+function boardViewOf(hasScenes) {
+  if (APP.view === 'text') return 'text';
+  return hasScenes ? 'scenes' : 'text';
+}
+
+function syncBoardView(view) {
+  $$('#boardView button').forEach(b => b.classList.toggle('on', b.dataset.view === view));
 }
 
 function renderBoard() {
   const ch = APP.curChapter;
   const list = $('#sceneList');
+  const seq = ++APP.boardSeq;   // 让上一次还没填完的原文视图作废
   list.innerHTML = '';
-  list.classList.remove('plain');
+  list.classList.remove('plain', 'reader-mode');
+
+  // 换章才回顶：同一章内的重绘（选中场景等）不该把用户滚到的位置弹回去
+  if (APP.boardChId !== (ch && ch.id)) {
+    list.scrollTop = 0;
+    APP.boardChId = ch ? ch.id : null;
+  }
 
   const hasChapters = APP.chapters.length > 0;
   $('#boardEmpty').classList.toggle('hidden', hasChapters);
+  $('#boardView').classList.toggle('hidden', !hasChapters);
+  $('#chapterNav').classList.toggle('hidden', !hasChapters || !ch);
   if (!ch) {
     $('#boardTitle').textContent = '未选择章节';
     $('#boardMeta').innerHTML = '';
+    syncBoardView('text');
     return;
   }
 
@@ -208,18 +283,21 @@ function renderBoard() {
   $('#boardMeta').innerHTML = `<span>${ch.words} 字</span><span>${ss.length} 个场景</span><span>${withImg} 张图</span>`;
   $('#btnExtractChapter').disabled = APP.busy;
 
-  // 还没抽场景的章节：直接把原文铺在右边，不用再点「看原文」
-  list.classList.toggle('plain', ss.length === 0);
-  if (!ss.length) {
-    const text = ch.content || '';
-    const view = el('div', 'board-reader');
-    view.innerHTML = `
-      <div class="br-head">
-        <span>${text ? '本章还没抽场景，先读原文' : '没有取到本章原文，重新导入一次这本书试试'}</span>
-        ${text ? `<span class="br-meta">${ch.words || text.length} 字</span>` : ''}
-      </div>
-      <div class="br-body">${esc(text)}</div>`;
-    list.appendChild(view);
+  // 上一章 / 下一章：到头了就置灰
+  const ci = APP.chapters.indexOf(ch);
+  $('#btnPrevCh').disabled = ci <= 0;
+  $('#btnNextCh').disabled = ci < 0 || ci >= APP.chapters.length - 1;
+
+  const view = boardViewOf(ss.length > 0);
+  syncBoardView(view);
+  // 还没抽场景的章节，切到「分镜」也没东西看，按钮直接置灰
+  const btnScenes = $('#boardView button[data-view="scenes"]');
+  if (btnScenes) btnScenes.disabled = ss.length === 0;
+
+  if (view === 'text') {
+    list.classList.toggle('plain', ss.length === 0);
+    list.classList.toggle('reader-mode', ss.length > 0);
+    renderBoardText(list, ch, ss, seq);
     return;
   }
 
@@ -242,6 +320,49 @@ function renderBoard() {
     list.appendChild(card);
     if (s.latestImageId) hydrateThumb(s, card.querySelector('.sc-thumb'));
   });
+}
+
+/* 右侧原文视图：没抽场景就铺一份干净原文；抽过了就做逐镜对照（原来「看原文」弹框的内容搬到这里） */
+async function renderBoardText(host, ch, ss, seq) {
+  const alive = () => seq === APP.boardSeq;
+  host.innerHTML = '<div class="note">读取原文…</div>';
+  let text = '';
+  try {
+    text = await loadChapterContent(ch);
+  } catch (e) {
+    if (alive()) host.innerHTML = `<div class="note err">原文没取到：${esc(e.message)}</div>`;
+    return;
+  }
+  if (!alive()) return;
+
+  if (!ss.length) {
+    const view = el('div', 'board-reader');
+    view.innerHTML = `
+      <div class="br-head">
+        <span>${text ? '本章还没抽场景，先读原文' : '没有取到本章原文，重新导入一次这本书试试'}</span>
+        ${text ? `<span class="br-meta">${ch.words || text.length} 字</span>` : ''}
+      </div>
+      <div class="br-body">${esc(text)}</div>`;
+    host.innerHTML = '';
+    host.appendChild(view);
+    return;
+  }
+
+  // 有场景：先确认锚点都齐了，缺的让后端对一次原文
+  let data = { items: [] };
+  if (ss.some(s => s.srcStart == null || s.srcEnd == null)) {
+    host.innerHTML = '<div class="note">正在把场景对回原文…</div>';
+    try {
+      data = await API.alignChapter(ch.id);
+    } catch (e) {
+      // 对齐失败就只认抽取时记下的原文区间，不影响阅读
+    }
+    if (!alive()) return;
+  }
+  const wrap = el('div', 'board-reader-full');
+  host.innerHTML = '';
+  host.appendChild(wrap);
+  renderReader(wrap, ch, ss, data);
 }
 
 async function hydrateThumb(scene, holder) {
@@ -769,6 +890,7 @@ async function extractChapter(ch, silent) {
   try {
     const scenes = await API.extractScenes(ch.id);
     APP.scenes = APP.scenes.filter(s => s.chapterId !== ch.id).concat(scenes);
+    APP.view = null;   // 抽完回到默认展示：有分镜就看分镜
     toast(`${ch.title} · 抽出 ${scenes.length} 个场景`, 'ok');
   } catch (e) {
     toast(e.message, 'err');
@@ -1032,30 +1154,8 @@ async function autoChars(m) {
   }
 }
 
-/* ============ 原文对照 ============ */
-async function openChapterReader() {
-  const ch = APP.curChapter;
-  if (!ch) { toast('先选一章', 'err'); return; }
-  const ss = scenesOf(ch.id);
-  const needAlign = ss.some(s => s.srcStart == null || s.srcEnd == null);
-  const hint = !ss.length ? '<div class="note">本章还没抽场景，先按原文通读一遍吧。</div>'
-    : needAlign ? '<div class="note">正在把场景对回原文…</div>'
-      : '<div class="note">读取中…</div>';
-  const box = openModal('原文' + (ss.length ? '对照' : '') + ' · ' + ch.title,
-    hint, [{ text: '关闭', act: closeModal }], 'reader');
-  let data = { items: [] };
-  if (ss.length && needAlign) {
-    try {
-      data = await API.alignChapter(ch.id);
-    } catch (e) {
-      toast(e.message, 'err');
-    }
-  }
-  renderReader(box, ch, ss, data);
-}
-
-function renderReader(box, ch, scenes, data) {
-  const body = box.querySelector('.modal-body');
+/* ============ 原文对照（右侧面板，和分镜列表共用同一个展示位） ============ */
+function renderReader(body, ch, scenes, data) {
   const content = ch.content || '';
   if (!content) {
     body.innerHTML = '<div class="note">没有取到本章原文，重新导入一次这本书试试。</div>';
@@ -1217,11 +1317,17 @@ function openPromptLab() {
   const ta = m.querySelector('#plText');
   const res = m.querySelector('#plResult');
 
-  m.querySelector('#plFill').onclick = () => {
+  m.querySelector('#plFill').onclick = async () => {
     const ch = APP.curChapter;
-    if (!ch || !ch.content) { toast('先选一章，或者直接粘贴正文', 'err'); return; }
-    ta.value = ch.content.slice(0, 3000);
-    toast(`已填入「${ch.title}」的原文`, 'ok');
+    if (!ch) { toast('先选一章，或者直接粘贴正文', 'err'); return; }
+    try {
+      const text = await loadChapterContent(ch);   // 正文是懒加载的，这里现取一次
+      if (!text) { toast('这一章没有取到原文', 'err'); return; }
+      ta.value = text.slice(0, 3000);
+      toast(`已填入「${ch.title}」的原文`, 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
   };
 
   async function run() {
@@ -1281,6 +1387,13 @@ function renderPromptLab(host, items) {
 /* ============ 设置 ============ */
 function openSettings() {
   const s = APP.settings;
+  // 提示词字段与输入框 id 的对照表：保存和「恢复默认」共用
+  const PROMPT_FIELDS = {
+    charSys: '#setPCharSys', charUser: '#setPCharUser',
+    sceneSys: '#setPSceneSys', sceneUser: '#setPSceneUser',
+    fillSys: '#setPFillSys', fillUser: '#setPFillUser',
+    labSys: '#setPLabSys', labUser: '#setPLabUser',
+  };
   const m = openModal('设置', `
     <div class="sect-title">云端 AI · 抽场景用的语言模型</div>
     <div class="note">填 OpenAI 兼容端点即可，请求由本地后端转发，不受浏览器 CORS 限制。Key 只存在本机 <code>data/settings.json</code>，不会下发到浏览器。点「测试连接」会用当前填写的内容探活，并把该接口的模型列表拉下来供选择。</div>
@@ -1290,6 +1403,26 @@ function openSettings() {
       <div class="mfield" style="flex:0 0 118px;"><label>&nbsp;</label><button class="btn sm" id="btnPingLlm" style="white-space:nowrap;">测试连接</button></div>
     </div>
     <div class="mfield"><label>API Key</label><input id="setKey" type="password" value="" placeholder="${s.llm.hasKey ? '已保存 · 留空则不修改' : 'sk-...'}"></div>
+
+    <div class="sect-title">抽取提示词</div>
+    <div class="note">以下都是发给模型的原话，可以直接改。占位符必须保留：人物抽取用 <code>{{body}}</code>；场景抽取用 <code>{{title}}</code> <code>{{part_note}}</code> <code>{{body}}</code> <code>{{names}}</code>（角色名单）；出图串补写用 <code>{{items}}</code>；提示词台用 <code>{{limit}}</code> <code>{{body}}</code>。JSON 示例照正常写法即可，不用双写花括号。和默认完全一样的段落不会存盘，改坏了点「恢复默认」。</div>
+    <div class="mfield"><label>人物抽取 · 系统提示</label>
+      <textarea id="setPCharSys" rows="4">${esc((s.llm.prompts || {}).charSys || '')}</textarea></div>
+    <div class="mfield"><label>人物抽取 · 用户提示</label>
+      <textarea id="setPCharUser" rows="12">${esc((s.llm.prompts || {}).charUser || '')}</textarea></div>
+    <div class="mfield"><label>场景抽取 · 系统提示</label>
+      <textarea id="setPSceneSys" rows="7">${esc((s.llm.prompts || {}).sceneSys || '')}</textarea></div>
+    <div class="mfield"><label>场景抽取 · 用户提示</label>
+      <textarea id="setPSceneUser" rows="20">${esc((s.llm.prompts || {}).sceneUser || '')}</textarea></div>
+    <div class="mfield"><label>出图串补写 · 系统提示</label>
+      <textarea id="setPFillSys" rows="5">${esc((s.llm.prompts || {}).fillSys || '')}</textarea></div>
+    <div class="mfield"><label>出图串补写 · 用户提示</label>
+      <textarea id="setPFillUser" rows="14">${esc((s.llm.prompts || {}).fillUser || '')}</textarea></div>
+    <div class="mfield"><label>提示词台 · 系统提示</label>
+      <textarea id="setPLabSys" rows="5">${esc((s.llm.prompts || {}).labSys || '')}</textarea></div>
+    <div class="mfield"><label>提示词台 · 用户提示</label>
+      <textarea id="setPLabUser" rows="14">${esc((s.llm.prompts || {}).labUser || '')}</textarea></div>
+    <button class="mini-btn" id="btnPromptReset" style="align-self:flex-start;">恢复默认提示词</button>
 
     <div class="sect-title">全局风格词</div>
     <div class="mfield"><label>英文风格词 · 会拼在每条英文提示词最前面，一本书只改一次</label>
@@ -1356,6 +1489,11 @@ function openSettings() {
       s.llm.baseUrl = m.querySelector('#setBase').value.trim();
       s.llm.model = m.querySelector('#setModel').value.trim();
       s.llm.apiKey = m.querySelector('#setKey').value.trim();
+      // 提示词原样保存，不 trim，保留用户自己的排版
+      s.llm.prompts = {};
+      Object.keys(PROMPT_FIELDS).forEach(k => {
+        s.llm.prompts[k] = m.querySelector(PROMPT_FIELDS[k]).value;
+      });
       s.style = m.querySelector('#setStyle').value.trim();
       s.styleZh = m.querySelector('#setStyleZh').value.trim();
       s.image.provider = m.querySelector('#setProv').value;
@@ -1380,6 +1518,20 @@ function openSettings() {
       toast('已保存', 'ok');
     } },
   ]);
+
+  // 提示词恢复默认：只回填输入框，仍需点「保存」才生效
+  m.querySelector('#btnPromptReset').onclick = async () => {
+    try {
+      const res = await API.promptDefaults();
+      const p = res.prompts || {};
+      Object.keys(PROMPT_FIELDS).forEach(k => {
+        m.querySelector(PROMPT_FIELDS[k]).value = p[k] || '';
+      });
+      toast('已填回默认提示词，点「保存」生效', 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
 
   // 云端 AI 探活：成功就把模型列表灌进 datalist，模型框可直接选
   m.querySelector('#btnPingLlm').onclick = async (e) => {
@@ -1572,7 +1724,20 @@ function bind() {
   $('#btnExport').onclick = exportProject;
   $('#btnExtractAll').onclick = extractAll;
   $('#btnPromptLab').onclick = openPromptLab;
-  $('#btnChapterText').onclick = openChapterReader;
+  $('#btnPrevCh').onclick = () => jumpChapter(-1);
+  $('#btnNextCh').onclick = () => jumpChapter(1);
+  // 右侧「分镜 / 原文」切换：只是换个展示位，不动数据
+  $$('#boardView button').forEach(b => {
+    b.onclick = () => {
+      if (!APP.curChapter) return;
+      if (b.dataset.view === 'scenes' && !scenesOf(APP.curChapter.id).length) {
+        toast('本章还没抽场景，先点「抽取本章场景」');
+        return;
+      }
+      APP.view = b.dataset.view;
+      renderBoard();
+    };
+  });
   $('#btnExtractChapter').onclick = () => {
     if (!APP.curChapter) return;
     if (scenesOf(APP.curChapter.id).length && !confirm('本章已有场景，重新抽取会覆盖。继续？')) return;

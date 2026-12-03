@@ -27,6 +27,8 @@ DEFAULT_SETTINGS = {
         'baseUrl': 'https://api.siliconflow.cn/v1',
         'apiKey': '',
         'model': 'Qwen/Qwen2.5-72B-Instruct',
+        # 抽取提示词：只存用户改过的那几段，没改的用 llm.DEFAULT_PROMPTS
+        'prompts': {},
     },
     'style': ('cinematic film still, photorealistic, 35mm lens, natural light, '
               'shallow depth of field, muted teal and amber color grade, subtle film grain, high detail'),
@@ -80,6 +82,8 @@ def public_settings(s):
     d = json.loads(json.dumps(s))
     d['llm']['hasKey'] = bool(d['llm'].get('apiKey'))
     d['llm']['apiKey'] = ''
+    # 提示词下发时补齐内置默认，前端才能看到完整文本再改
+    d['llm']['prompts'] = dict(llm.DEFAULT_PROMPTS, **(d['llm'].get('prompts') or {}))
     d['image']['openai']['hasKey'] = bool(d['image']['openai'].get('apiKey'))
     d['image']['openai']['apiKey'] = ''
     return d
@@ -122,8 +126,21 @@ async def put_settings(req: Request):
                 dst[k] = v
 
     merge(cur, incoming)
+    # 和内置默认一模一样、或者被清空的提示词都不落盘：以后改代码里的默认值仍能生效
+    prompts = cur['llm'].get('prompts') or {}
+    for k in [k for k, v in prompts.items()
+              if v == llm.DEFAULT_PROMPTS.get(k) or not (v or '').strip()]:
+        prompts.pop(k)
+    if not prompts:
+        cur['llm'].pop('prompts', None)
     save_settings(cur)
     return public_settings(cur)
+
+
+@app.get('/api/prompts/defaults')
+def prompts_defaults():
+    """内置默认提示词，给设置页的「恢复默认」用"""
+    return {'prompts': llm.DEFAULT_PROMPTS, 'labels': llm.PROMPT_LABELS}
 
 
 @app.post('/api/llm/test')
@@ -203,8 +220,9 @@ def book_delete(bid: str):
 # ---------------- chapters ----------------
 
 @app.get('/api/chapters')
-def chapters():
-    return db.list_chapters()
+def chapters(withContent: bool = True):
+    """章节列表。withContent=0 只给元信息，正文由前端点开哪章再单独取，整本一次灌进浏览器会卡。"""
+    return db.list_chapters(with_content=withContent)
 
 
 @app.post('/api/chapters/bulk')
@@ -217,6 +235,15 @@ async def chapters_bulk(req: Request):
 def chapters_clear():
     db.clear_chapters()
     return {'ok': True}
+
+
+@app.get('/api/chapters/{cid}')
+def chapter_get(cid: str):
+    """单章详情（含正文）：右侧原文面板按需拉取用。"""
+    ch = db.get_chapter(cid)
+    if not ch:
+        raise HTTPException(404, 'chapter not found')
+    return ch
 
 
 @app.put('/api/chapters/{cid}')

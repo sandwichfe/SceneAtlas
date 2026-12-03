@@ -28,6 +28,8 @@ const API = (() => {
   return {
     getSettings: () => call('/api/settings'),
     saveSettings: (s) => call('/api/settings', JSON_OPTS('PUT', s)),
+    // 内置默认提示词，设置页「恢复默认」用
+    promptDefaults: () => call('/api/prompts/defaults'),
     // 用表单里当前填的内容探活云端 AI，顺便拉模型列表
     llmTest: (cfg) => call('/api/llm/test', JSON_OPTS('POST', cfg)),
 

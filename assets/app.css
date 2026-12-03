@@ -167,6 +167,23 @@ button { cursor: pointer; }
 .bh-meta { font-size: 12px; color: var(--muted); margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .bh-meta span { white-space: nowrap; }
 .bh-right { display: flex; align-items: center; gap: 12px; }
+/* 上一章 / 下一章：挨在一起，和后面的切换、抽取按钮拉开距离 */
+.chap-nav { display: inline-flex; gap: 2px; }
+/* 分镜 / 原文 切换：和顶栏语言切换同一种分段样式 */
+.view-switch {
+  display: inline-flex; align-items: center;
+  border: 1px solid var(--line-2); border-radius: 7px; overflow: hidden;
+  background: var(--panel-2);
+}
+.view-switch button {
+  border: none; background: transparent; color: var(--ink-2);
+  font-size: 11.5px; padding: 5px 11px; letter-spacing: .4px;
+  white-space: nowrap; transition: .12s;
+}
+.view-switch button:hover { background: var(--panel); }
+.view-switch button.on { background: var(--ink); color: #fdfbf6; }
+.view-switch button:disabled { opacity: .38; cursor: not-allowed; }
+.view-switch button:disabled:hover { background: transparent; }
 
 .progress { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); }
 .op-log {
@@ -203,6 +220,12 @@ button { cursor: pointer; }
 }
 /* 未抽场景时，这里直接当阅读区用 */
 .scene-list.plain { display: block; padding: 0; }
+/* 切到原文且本章有分镜：左右分栏的逐镜对照，自己滚自己的，不跟着整页滚 */
+.scene-list.reader-mode { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.board-reader-full { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* 面板里的「读取原文…」这类提示条：占满整行，阅读模式下去掉内边距挤压 */
+.scene-list > .note { grid-column: 1 / -1; }
+.reader-mode > .note { margin: 14px 20px; }
 .board-reader { max-width: 840px; margin: 0 auto; padding: 0 24px 72px; }
 .board-reader .br-head {
   position: sticky; top: 0; z-index: 2;
@@ -380,18 +403,7 @@ textarea { font-size: 12.5px; }
   border: 1px solid var(--line);
 }
 .modal.wide { max-width: 860px; }
-/* 原文对照：用绝对定位撑出固定盒子，避免 modal 的 flex 链条塌掉 */
-.modal.reader {
-  position: absolute; top: 3vh; left: 50%; transform: translateX(-50%);
-  width: 94vw; max-width: 1240px; height: 90vh; max-height: 90vh;
-  display: flex; flex-direction: column;
-}
-.modal.reader .modal-head { flex: 0 0 auto; }
-.modal.reader .modal-foot { flex: 0 0 auto; }
-.modal.reader .modal-body {
-  flex: 1 1 auto; min-height: 0; padding: 0; gap: 0;
-  display: flex; flex-direction: column; overflow: hidden;
-}
+/* 原文对照：右侧面板（分镜 / 原文切换）共用 */
 .reader-sum {
   flex: 0 0 auto;
   padding: 9px 18px; border-bottom: 1px solid var(--line);
@@ -585,7 +597,10 @@ mark.hl.on .hl-no { color: #fff; }
   .layout { grid-template-columns: 206px minmax(0, 1fr) 0; }
   .layout.inspecting { grid-template-columns: 206px minmax(0, 1fr) 344px; }
   .scene-list { padding: 16px 18px 60px; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); }
+  .scene-list.reader-mode { padding: 0; }
   .board-empty { inset: 120px 0 0 206px; }
+  /* 右边栏开着时工作台会变窄，原文旁的分镜目录跟着收一收 */
+  .reader-side { flex-basis: 240px; }
 }
 @media (max-width: 1000px) {
   .layout, .layout.inspecting { grid-template-columns: 180px minmax(0, 1fr); }

@@ -373,7 +373,8 @@ def replace_chapters(items):
                 (ch['id'], bid, i, ch['title'], ch.get('content', ''), ch.get('words', 0)),
             )
     touch_book(bid)
-    return list_chapters()
+    # 只回元信息：导入后前端还要重拉一次列表，避免把整本正文再传一遍
+    return list_chapters(with_content=False)
 
 
 def clear_chapters():

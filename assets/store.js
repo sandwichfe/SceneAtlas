@@ -33,6 +33,15 @@ const Store = (() => {
       return call('/api/' + MAP[s]);
     },
 
+    // 章节列表只要元信息（标题/字数），正文按需单章拉，几千章也不会卡
+    listChapters() {
+      return call('/api/chapters?withContent=0');
+    },
+
+    getChapter(id) {
+      return call('/api/chapters/' + id);
+    },
+
     get(s, id) {
       if (s === 'images') return call('/api/images/' + id);
       if (s === 'scenes') return call('/api/scenes/' + id);

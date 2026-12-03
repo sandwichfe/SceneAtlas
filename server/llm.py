@@ -1,4 +1,5 @@
 """云端 AI：角色抽取与场景抽取（提示词与前端 v1 保持一致）。"""
+import asyncio
 import json
 import re
 import time
@@ -57,47 +58,78 @@ CHAR_USER = """以下是小说开头片段。提取其中出场的人物（含�
 - 主角排最前，最多 12 人
 
 小说片段：
-%s"""
+{{body}}"""
 
-SCENE_SYS = """你是小说分镜师。把一章正文拆成可以拍出来的镜头，输出合法 JSON，不要任何解释。
-每个场景都是一个独立镜头，画面的主体是"人"：人在做什么、和谁互动。
-地点与时间只是人物的容器，不要写成没人物的空景。
-正文是按行编号给的，行首的 [n] 是行号，不是正文内容。每个镜头都要标出它依据的原文行号。
-原文里的细节就是这一镜的血肉：衣服的款式颜色材质、身体的姿态与轮廓、手在哪、表情、道具、陈设与光线，都要落进画面描述，不许压成一句概况。
+SCENE_SYS = """你是小说分镜师。把一章正文切成连贯的镜头，输出合法 JSON，不要任何解释。
+每个镜头的主体都是"人"：谁在做什么、和谁互动。地点与时间只是背景，不要写成没人物的空景。
+正文每行开头的 [n] 是行号，不是正文内容。
+用词尽量贴着原文：原文怎么称呼、怎么描写，就怎么写，只补画面必需的信息，不要换一套说法重写。
 action / promptEn / promptZh 只写摄影机拍得到的东西，禁止心理描写。"""
 
-SCENE_USER = """章节标题：{title}
+SCENE_USER = """章节标题：{{title}}
 
-{part_note}章节正文（每行一个自然段，行首 [n] 是行号，不属于正文）：
-{body}
+{{part_note}}章节正文（每行一个自然段，行首 [n] 是行号，不属于正文）：
+{{body}}
 
-把这段拆成场景。命中任意一条就切一刀：
-- 时间跳转（第二天/三日后/入夜/翌晨）或地点转换（回到住处/进了城门/推开门/换房间）
-- 在场人物整体更换，或者谈话对象换了人、主客关系变了
-- 一段对话里动作阶段推进了：从说话到动手、从靠近到贴住、从站着到坐下/躺下、从争执到沉默
-- 明显分隔符
+把这段切成镜头。只在下面几种情况切一刀：
+- 时间跳转或地点转换
+- 在场的人整体更换，或者谈话对象换了人
+- 动作阶段推进：从说话到动手、从站着到坐下、从靠近到贴住
+- 原文有明显分隔
 
-数量按篇幅给：每 400-600 字至少 1 个场景，长对话只要人物位置、距离、动作有明显推进就再拆一个。这一段通常 4-10 个，够用就好，不要重复同一画面。
+数量够用就好：每 400-600 字 1 个，一段通常 3-8 个，不要为同一个画面重复切。
 
 输出 JSON：
-{{"scenes":[{{"from":1,"to":2,"title":"","place":"","time":"","characters":[],"action":"","mood":"","shot":"","keyObjects":[],"quote":"","promptEn":"","promptZh":""}}]}}
+{"scenes":[{"from":1,"to":2,"title":"","place":"","time":"","characters":[],"action":"","mood":"","shot":"","keyObjects":[],"quote":"","promptEn":"","promptZh":""}]}
 
 字段要求：
-- from / to：这一镜对应的原文行号区间，整数、含两端、from ≤ to。必须覆盖描写同一个画面的完整段落（比如人物的外貌、衣着、姿态与紧接着的动作要一起包进来），一般 1-4 行；相邻场景不要重叠，按原文顺序从左往右，尽量把全文铺满。action 和 promptEn 只能依据这个区间里的内容，不许引入区间外的情节
-- title：4-8 字小标题，点出这一镜里人与人的关键动作，如"抵在门边""替他擦手"
+- from / to：原文行号区间，整数、含两端、from ≤ to。覆盖同一个画面的完整描述（外貌、衣着、姿态和紧接着的动作要包在一起），一般 1-4 行；相邻镜头不重叠，从左往右把全文铺满。内容只能来自这个区间
+- title：4-8 字，点出这一镜里人与人的关键动作，如"抵在门边""替他擦手"
 - place：具体地点 + 内景/外景，如"老城区公寓 · 内景"
 - time：时段与环境，如"深夜 · 暴雨"
-- characters：这一镜里出现的人，优先用名单里的名字：{names}；正文里有但名单没有的，照原文写名字
-- action：2-4 句、80-140 字。必须写人：谁在做什么、两个人的相对位置与朝向、距离远近、手和身体在哪、有没有接触、视线落在谁身上。双人场景要写清 A 对 B 做了什么、B 如何反应。单人场景写清姿态以及与环境的接触（扶着门框、坐在床沿、背靠墙）。禁止"意识到/想起/决定/仿佛"这类心理描写
-- 原文细节：from-to 区间里写到的可见细节必须一条条落进 action 和两条出图串——衣服的款式颜色材质（白衬衫、职业套裙、黑丝）、身体的姿态与轮廓、头发、表情、手在做什么、手里的东西、环境陈设与光线来源。不许把一个人抹平成"一个女人""一个男人""有人"，也不许把三四行原文压成一句概况；原文写得细，你就写细，宁可写满字数上限，也不要写空泛的短句
-- 禁止省略：任何字段里都不许出现"……""…""等等""之类""若干"，也不许用"等细节"一笔带过；写不全就把原文里的名词直接搬进来
+- characters：优先用名单里的名字：{{names}}；名单没有的照原文写
+- action：40-80 字。以原文动作为主，写清谁在做什么、两个人的相对位置和距离、手在哪、有没有接触。禁止"意识到/想起/决定/仿佛"这类心理描写
 - mood：2-3 个情绪词
-- shot：格式"景别 · 机位 · 构图"；双人互动优先用关系镜头（过肩 / 双人对角 / 一前一后虚实）
-- keyObjects：画面里的关键道具，以及人物此刻正在使用、触碰的东西
-- quote：从 from-to 区间里挑一句最有画面感的原文，逐字照抄，不超过 30 字
-- promptEn：90-130 words 的英文绘图描述，内容严格来自 from-to 区间，必须包含：主体人物的动作 + 与谁或什么互动 + 姿态朝向 + 原文里的服装与身体细节 + 关键道具 + 环境 + 光线 + 景别与构图。不要写人物长相（长相由角色卡提供），不要写 cinematic 这类风格词，不要用 etc. 略过细节
-- promptZh：promptEn 的中文版，90-140 字，逗号分隔的短语，与 promptEn 一一对应：动作 + 互动 + 姿态朝向 + 原文里的服装与身体细节 + 道具 + 环境 + 光线 + 景别构图。同样不写人物长相、不写风格词、不用省略号
-- action / promptEn / promptZh 三个字段，每个场景都必须写满，promptZh 绝不允许留空"""
+- shot：景别 · 机位 · 构图；双人互动优先关系镜头（过肩 / 双人对角）
+- keyObjects：画面里的关键道具，以及人物正在使用、触碰的东西
+- quote：区间里最有画面感的一句原文，逐字照抄，不超过 30 字
+- promptZh：60-100 字，逗号分隔的短语。以 quote 和原文为骨架，只补画面必需的信息：人物动作 + 相对位置 + 原文写到的服装与姿态 + 道具 + 环境光线 + 景别构图。保留原文用词，不换说法、不扩写、不加原文没有的东西；不写长相，不写风格词
+- promptEn：promptZh 对应的英文，60-90 words，短语式，同样贴原文，不加原文没有的元素
+- 连贯：相邻镜头默认是同一段时间的连续动作，服装、时段、光源方向要接得上；只有原文明确跳转才允许换地点或换时段
+- 不写省略号，不写"等等""之类"，缺具体名词就直接搬原文"""
+
+
+# ---------------- 提示词取值 ----------------
+# 各段常量只是内置默认值，用户可以在「设置 · 抽取提示词」里改，改过的存进设置，
+# 没改过的（或留空的）继续用代码里的默认值。默认值登记在文件末尾的 DEFAULT_PROMPTS。
+
+# 模板里用 {{name}} 做占位符，填充走纯字符串替换：用户手写 JSON 示例时
+# 不用像 str.format 那样把花括号双写。
+PROMPT_LABELS = {
+    'charSys': '人物抽取 · 系统提示',
+    'charUser': '人物抽取 · 用户提示',
+    'sceneSys': '场景抽取 · 系统提示',
+    'sceneUser': '场景抽取 · 用户提示',
+    'fillSys': '出图串补写 · 系统提示',
+    'fillUser': '出图串补写 · 用户提示',
+    'labSys': '提示词台 · 系统提示',
+    'labUser': '提示词台 · 用户提示',
+}
+
+
+def prompt_of(llm, key):
+    """取用户改过的提示词，留空或没改过就用内置默认。"""
+    v = (llm.get('prompts') or {}).get(key)
+    return v if isinstance(v, str) and v.strip() else DEFAULT_PROMPTS[key]
+
+
+def _fill(tpl, label, **values):
+    """把 {{name}} 换成实际内容；缺占位符时给出能看懂的错误。"""
+    for k, v in values.items():
+        if '{{%s}}' % k not in tpl:
+            raise LLMError('设置里的「%s」缺少占位符 {{%s}}' % (label, k))
+        tpl = tpl.replace('{{%s}}' % k, str(v))
+    return tpl
 
 
 class LLMError(Exception):
@@ -151,7 +183,8 @@ def parse_loose(text):
             start = i
             break
     if start < 0:
-        raise LLMError('AI 响应里没有 JSON')
+        # 带上开头一段原话，才能分辨是空响应、拒答，还是模型只写了说明文字
+        raise LLMError('AI 响应里没有 JSON（共 %d 字，开头：%r）' % (len(t), t[:120]))
     t = t[start:]
     depth, in_str, esc, end = 0, False, False, -1
     for i, ch in enumerate(t):
@@ -180,12 +213,25 @@ def parse_loose(text):
         return json.loads(body)
 
 
-async def chat(llm, messages, temperature=0.3, max_tokens=8192, force_json=True):
+def _reply(data):
+    """从响应里取 (content, finish_reason)；结构不对直接报错。"""
+    try:
+        choice = data['choices'][0]
+        return (choice['message'].get('content') or ''), choice.get('finish_reason')
+    except Exception:
+        raise LLMError('AI 返回格式异常：%s' % json.dumps(data, ensure_ascii=False)[:300])
+
+
+async def chat(llm, messages, temperature=0.3, max_tokens=32768, force_json=True):
     body = {
         'model': llm.get('model'),
         'messages': messages,
         'temperature': temperature,
         'max_tokens': max_tokens,
+        # DeepSeek 默认开思考（思维链也算进 max_tokens），长章节会在写出正文前被截断。
+        # 用户要求保留思考，那就降一档强度：思考照常，但不再无限膨胀。
+        # 觉得质量不够可以改回 'high'。
+        'reasoning_effort': 'low',
     }
     headers = _headers(llm)
 
@@ -202,12 +248,27 @@ async def chat(llm, messages, temperature=0.3, max_tokens=8192, force_json=True)
             r = await cli.post(_endpoint(llm), json=body, headers=headers)
         if r.status_code >= 400:
             raise LLMError('AI 接口 %s：%s' % (r.status_code, r.text[:300]))
-        data = r.json()
+        content, finish = _reply(r.json())
+        # json_object 模式下模型偶发返回空内容，直接重试；
+        # finish_reason=length 说明输出额度被占满，同样输入重试只会得到同样的结果
+        tries = 0
+        while not content.strip() and finish != 'length' and tries < 2:
+            tries += 1
+            await asyncio.sleep(1.5 * tries)
+            r = await cli.post(_endpoint(llm), json=body, headers=headers)
+            if r.status_code >= 400:
+                raise LLMError('AI 接口 %s：%s' % (r.status_code, r.text[:300]))
+            content, finish = _reply(r.json())
 
-    try:
-        return data['choices'][0]['message']['content']
-    except Exception:
-        raise LLMError('AI 返回格式异常：%s' % json.dumps(data, ensure_ascii=False)[:300])
+    if not content.strip() and finish == 'length':
+        raise LLMError('模型在写出正文前就把 max_tokens=%d 用完了（finish_reason=length）：'
+                       '确认 thinking 是否真的关掉了，或调大 max_tokens'
+                       % body.get('max_tokens', 0))
+    if not content.strip():
+        raise LLMError('模型返回空内容（finish_reason=%s，已重试 %d 次）：'
+                       'JSON 模式偶发空返回；若模型是推理型，内容可能全在 reasoning_content'
+                       % (finish or '?', tries))
+    return content
 
 
 async def _tiny_chat(cli, llm):
@@ -362,8 +423,9 @@ def _as_int(v):
 
 async def extract_characters(llm, sample_text):
     content = await chat(llm, [
-        {'role': 'system', 'content': CHAR_SYS},
-        {'role': 'user', 'content': CHAR_USER % sample_text},
+        {'role': 'system', 'content': prompt_of(llm, 'charSys')},
+        {'role': 'user', 'content': _fill(prompt_of(llm, 'charUser'),
+                                          PROMPT_LABELS['charUser'], body=sample_text)},
     ], temperature=0.2)
     data = parse_loose(content)
     items = data if isinstance(data, list) else data.get('characters', [])
@@ -391,23 +453,21 @@ async def extract_characters(llm, sample_text):
 _OMIT_RE = re.compile(r'……|…|等等|之类|若干|\.\.\.|\betc\.', re.I)
 
 PROMPT_SYS = """你是绘图提示词写手。输出必须是合法 JSON，不要任何解释文字。
-你的任务是把镜头说明扩写成可以直接拿去出图的中英文提示词。
-原文里的可见细节必须全部保留：衣服的款式颜色材质、身体的姿态与轮廓、手的位置、道具、环境陈设、光线。
-禁止把人抹平成"一个女人""一个男人"，禁止用"……""等""之类"省略细节。"""
+把镜头说明整理成可以直接出图的中英文提示词。
+尽量沿用 source 原文里的称呼、服装、动作描写，只做必要整理，不要扩写、不要换说法。"""
 
-PROMPT_USER = """下面每个镜头都给了 action（画面动作）、place / time（地点时段）、shot（镜头）、keyObjects（道具）和 source（这一镜锚定的原文）。
-为每个镜头写两条出图串，内容只能来自 source 和 action，不许编区间外的情节。
+PROMPT_USER = """下面每个镜头给了 action（画面动作）、place / time、shot（镜头）、keyObjects（道具）和 source（这一镜锚定的原文）。
+为每个镜头写两条出图串，内容只能来自 source 和 action。
 
-{{"items":[{{"i":0,"promptZh":"","promptEn":""}}]}}
+{"items":[{"i":0,"promptZh":"","promptEn":""}]}
 
 字段要求：
-- promptZh：中文，90-140 字，逗号分隔的短语。顺序是：人物动作 + 与谁或什么互动 + 姿态朝向 + source 里的服装与身体细节 + 关键道具 + 环境 + 光线 + 景别与构图。source 写到的细节（衬衫的轮廓、套裙的剪裁、黑丝、手里的手机、坐在哪）必须逐条落地，不许换成笼统说法，宁可写满字数上限
-- promptEn：和 promptZh 同内容的英文版，90-130 words，短语式，不要用 etc. 略过细节
-- 两条都不写人物长相（长相由角色卡提供）、不写 cinematic 这类风格词、不写心理活动
-- 任何一个镜头都不许留空，也不许出现"……""等""之类"
+- promptZh：60-100 字，逗号分隔的短语。以 source 原文为骨架：人物动作 + 相对位置 + 原文的服装与姿态（沿用原文用词）+ 道具 + 环境光线 + 景别构图。只补画面必需的信息，不扩写、不加原文没有的元素；不写长相，不写风格词
+- promptEn：promptZh 对应的英文，60-90 words，短语式
+- 两条都不许留空，不许出现"……""等等""之类"
 
 镜头：
-{items}"""
+{{items}}"""
 
 
 def _weak_prompt(text, min_len):
@@ -464,9 +524,10 @@ async def fill_prompts(llm, scenes, force=False, batch=5, progress=None):
         before = len(filled)
         try:
             raw = await chat(llm, [
-                {'role': 'system', 'content': PROMPT_SYS},
-                {'role': 'user', 'content': PROMPT_USER.format(items=body)},
-            ], temperature=0.4, max_tokens=4096)
+                {'role': 'system', 'content': prompt_of(llm, 'fillSys')},
+                {'role': 'user', 'content': _fill(prompt_of(llm, 'fillUser'),
+                                                  PROMPT_LABELS['fillUser'], items=body)},
+            ], temperature=0.4)
             data = parse_loose(raw)
         except Exception as e:
             _note(progress, '补写 %d/%d 批 · 失败：%s' % (r, rounds, e))
@@ -494,6 +555,8 @@ async def fill_prompts(llm, scenes, force=False, batch=5, progress=None):
 async def extract_scenes(llm, chapter, character_names, progress=None):
     names = '、'.join(character_names) or '（暂无名单，按正文中的称呼填）'
     content = (chapter.get('content') or '').replace('\r\n', '\n')
+    sys_msg = prompt_of(llm, 'sceneSys')
+    user_tpl = prompt_of(llm, 'sceneUser')
     spans = chunks_with_spans(content)
     _note(progress, '接口 %s · 模型 %s' % (_endpoint_name(llm), llm.get('model') or '(未填)'))
     _note(progress, '正文 %d 字，切成 %d 段；串行调用，一段返回后才发下一段'
@@ -509,11 +572,19 @@ async def extract_scenes(llm, chapter, character_names, progress=None):
         _note(progress, '第 %d/%d 段 · 发送 %d 字，等待模型返回 …'
               % (i + 1, len(spans), len(numbered)))
         t0 = time.time()
+        user_msg = _fill(user_tpl, PROMPT_LABELS['sceneUser'],
+                         title=chapter['title'], part_note=note, body=numbered, names=names)
+        # 调试：把这一段的 system / user 原样打到控制台，核对提示词实际长度
+        print('[PROMPT] 第 %d/%d 段 · system %d 字 · user %d 字\n'
+              '[PROMPT] ===== system =====\n%s\n'
+              '[PROMPT] ===== user =====\n%s\n'
+              '[PROMPT] ===== end ====='
+              % (i + 1, len(spans), len(sys_msg), len(user_msg), sys_msg, user_msg),
+              flush=True)
         try:
             raw = await chat(llm, [
-                {'role': 'system', 'content': SCENE_SYS},
-                {'role': 'user', 'content': SCENE_USER.format(
-                    title=chapter['title'], part_note=note, body=numbered, names=names)},
+                {'role': 'system', 'content': sys_msg},
+                {'role': 'user', 'content': user_msg},
             ], temperature=0.45)
             data = parse_loose(raw)
         except Exception as e:
@@ -574,28 +645,28 @@ async def extract_scenes(llm, chapter, character_names, progress=None):
 # 不导入项目、不落库：粘一段正文进来，直接拆镜头 + 写中英出图串，用来快速试模型和调提示词。
 
 LAB_SYS = """你是小说分镜师兼绘图提示词写手。输出必须是合法 JSON，不要任何解释文字。
-每个镜头的主体都是"人"：谁在做什么、和谁互动、手和身体在哪、表情如何。地点与光线只是容器，不要写成没人物的空景。
+镜头的主体是"人"：谁在做什么、和谁互动。地点与光线只是背景。
+用词尽量贴着原文，只补画面必需的信息，不要重写。
 action / promptZh / promptEn 只写摄影机拍得到的东西，禁止"意识到""想起""决心"这类心理描写。"""
 
-LAB_USER = """把下面这段小说原文拆成 {limit} 个镜头，并为每个镜头写出可以直接出图的中英提示词。
+LAB_USER = """把下面这段小说原文拆成 {{limit}} 个镜头，并为每个镜头写出可以直接出图的中英提示词。
 
 原文：
-{body}
+{{body}}
 
 输出 JSON：
-{{"scenes":[{{"title":"","place":"","time":"","characters":[],"action":"","shot":"","keyObjects":[],"promptZh":"","promptEn":""}}]}}
+{"scenes":[{"title":"","place":"","time":"","characters":[],"action":"","shot":"","keyObjects":[],"promptZh":"","promptEn":""}]}
 
 字段要求：
-- title：4-8 字，点出这一镜里人与人的关键动作，如"抵在门边"
+- title：4-8 字，点出这一镜里人与人的关键动作
 - place：具体地点 + 内景/外景；time：时段与环境
-- characters：这一镜里出现的人，用原文里的称呼
-- action：80-140 字。写清谁在做什么、两个人的相对位置与朝向、距离远近、手和身体在哪、有没有接触、视线落在谁身上
-- shot：格式"景别 · 机位 · 构图"，双人互动优先关系镜头（过肩 / 双人对角）
+- characters：用原文里的称呼
+- action：40-80 字，写清谁在做什么、相对位置和距离、手在哪、有没有接触
+- shot：景别 · 机位 · 构图，双人互动优先关系镜头（过肩 / 双人对角）
 - keyObjects：画面里的关键道具，以及人物正在使用、触碰的东西
-- promptZh：90-140 字，逗号分隔的短语，顺序是：主体动作 + 与谁或什么互动 + 姿态朝向 + 原文里的服装与身体细节 + 关键道具 + 环境 + 光线 + 景别构图
-- promptEn：promptZh 的英文版，90-130 words，短语式，不要用 etc. 略过细节
-- 两条提示词都不写人物长相、不写 cinematic 这类风格词（风格词由前端统一拼接）、不许用"……""等""之类"省略细节
-- 每个镜头都必须写满，promptZh / promptEn 绝不允许留空"""
+- promptZh：60-100 字，逗号短语。以原文为骨架：动作 + 相对位置 + 原文的服装姿态 + 道具 + 环境光线 + 景别构图，不扩写、不写长相、不写风格词
+- promptEn：promptZh 的英文，60-90 words，短语式
+- 每个镜头都要写满，两条提示词都不许留空"""
 
 
 async def quick_prompts(llm, text, limit=4, progress=None):
@@ -613,9 +684,10 @@ async def quick_prompts(llm, text, limit=4, progress=None):
     _note(progress, '正文 %d 字，目标 %d 个镜头，单次请求等待模型返回 …' % (len(text), limit))
     t0 = time.time()
     raw = await chat(llm, [
-        {'role': 'system', 'content': LAB_SYS},
-        {'role': 'user', 'content': LAB_USER.format(limit=limit, body=text[:4000])},
-    ], temperature=0.5, max_tokens=4096)
+        {'role': 'system', 'content': prompt_of(llm, 'labSys')},
+        {'role': 'user', 'content': _fill(prompt_of(llm, 'labUser'), PROMPT_LABELS['labUser'],
+                                          limit=limit, body=text[:4000])},
+    ], temperature=0.5)
     _note(progress, '返回 %d 字，解析中（%.1fs）' % (len(raw or ''), time.time() - t0))
     data = parse_loose(raw)
     arr = data if isinstance(data, list) else (data.get('scenes') or data.get('items') or [])
@@ -641,3 +713,17 @@ async def quick_prompts(llm, text, limit=4, progress=None):
     if not out:
         raise LLMError('模型没有返回可用的镜头，换个模型或把正文粘长一点再试')
     return out
+
+
+# 内置默认提示词：放在文件末尾，等各段常量都定义好再登记。
+# 「设置 · 抽取提示词」里留空或与这里完全相同的段落，都按这里的值走。
+DEFAULT_PROMPTS = {
+    'charSys': CHAR_SYS,
+    'charUser': CHAR_USER,
+    'sceneSys': SCENE_SYS,
+    'sceneUser': SCENE_USER,
+    'fillSys': PROMPT_SYS,
+    'fillUser': PROMPT_USER,
+    'labSys': LAB_SYS,
+    'labUser': LAB_USER,
+}

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>场景绘卷 · 分镜工作台</title>
-<link rel="stylesheet" href="assets/app.css?v=12">
+<title>场景绘卷</title>
+<link rel="stylesheet" href="assets/app.css?v=15">
 </head>
 <body>
 
@@ -61,7 +61,13 @@
           <div class="bar"><i></i></div>
           <span class="ptext"></span>
         </div>
-        <button id="btnChapterText" class="btn sm ghost">看原文</button>
+        <div id="chapterNav" class="chap-nav">
+          <button id="btnPrevCh" class="btn sm ghost" title="上一章">‹ 上一章</button>
+          <button id="btnNextCh" class="btn sm ghost" title="下一章">下一章 ›</button>
+        </div>
+        <div id="boardView" class="view-switch" title="右侧在分镜列表和本章原文之间切换">
+          <button data-view="scenes">分镜</button><button data-view="text">原文</button>
+        </div>
         <button id="btnExtractChapter" class="btn sm">抽取本章场景</button>
       </div>
     </div>
@@ -156,9 +162,9 @@
   <div class="op-log-body"></div>
 </div>
 
-<script src="assets/store.js?v=5"></script>
+<script src="assets/store.js?v=6"></script>
 <script src="assets/split.js?v=3"></script>
 <script src="assets/api.js?v=10"></script>
-<script src="assets/app.js?v=19"></script>
+<script src="assets/app.js?v=21"></script>
 </body>
 </html>
