@@ -215,6 +215,8 @@ button { cursor: pointer; }
   padding: 18px 24px 60px;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
+  /* 行高必须由内容撑开：否则场景一多，行会被压成一条细线（卡片内容溢出被裁） */
+  grid-auto-rows: max-content;
   gap: 14px;
   align-content: start;
 }
