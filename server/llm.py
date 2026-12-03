@@ -735,6 +735,41 @@ async def fill_prompts(llm, scenes, force=False, batch=5, progress=None):
     return {i: p for i, p in filled.items() if p}
 
 
+# ---------------- 章节切段：边界上下文 ----------------
+# 段与段之间模型互相看不到，边界最容易断（同一个动作被切成两半、光线方向换了）。
+# 给每段附上"上一段结尾"当只读上下文，能明显减少接缝。
+
+_CTX_CHARS = 300
+
+
+def _context_before(text, pos, n_sent=2):
+    """pos 之前最后 n_sent 句，作为下一段的接续上下文。"""
+    if pos <= 0:
+        return ''
+    head = text[max(0, pos - _CTX_CHARS):pos]
+    idx, seen = len(head), 0
+    for i in range(len(head) - 1, -1, -1):
+        if head[i] in '。！？!?…':
+            seen += 1
+            # 数到 n_sent+1 个句末，之间刚好是 n_sent 整句
+            if seen > n_sent:
+                idx = i + 1
+                break
+    if idx >= len(head):      # 窗口里没凑够整句，就整段当上下文
+        return head.strip()
+    return head[idx:].strip()
+
+
+def _split_point(text, a, b):
+    """在区间中点附近找最近的句末，作为失败重试时的切分点。"""
+    mid = (a + b) // 2
+    for d in range(0, 400):
+        for p in (mid - d, mid + d):
+            if a + 50 < p < b - 50 and text[p - 1] in '\n。！？!?；;':
+                return p
+    return mid
+
+
 async def extract_scenes(llm, chapter, character_names, progress=None):
     names = '、'.join(character_names) or '（暂无名单，按正文中的称呼填）'
     content = (chapter.get('content') or '').replace('\r\n', '\n')
@@ -747,38 +782,61 @@ async def extract_scenes(llm, chapter, character_names, progress=None):
 
     sem = asyncio.Semaphore(_concurrency(llm))
 
-    async def run_one(i, c_start, c_end):
-        """单段抽取，返回这一段认领的 [(场景, 段起点, 行偏移)]。"""
-        chunk = content[c_start:c_end]
+    async def run_chunk(a, b, tag):
+        """抽一段区间，返回这一段认领的 [(场景, 段起点, 行偏移)]。"""
+        chunk = content[a:b]
         numbered, line_spans = _number_lines(chunk)
-        note = ''
+        notes = []
         if len(spans) > 1:
-            note = ('注意：这是本章正文的第 %d/%d 段，只处理这一段里的事件，'
-                    '不要补全、不要与前文重复。\n\n' % (i + 1, len(spans)))
+            notes.append('注意：这是本章正文的第 %s 段，只处理这一段里的事件，'
+                         '不要补全、不要与前文重复。' % tag)
+        ctx = _context_before(content, a)
+        if ctx:
+            notes.append('上一段的结尾（只当上下文，不要为它抽镜头；'
+                         '用来接住人物位置、姿态和光线）：\n%s' % ctx)
+        note = ('\n\n'.join(notes) + '\n\n') if notes else ''
         user_msg = _fill(user_tpl, PROMPT_LABELS['sceneUser'],
                          title=chapter['title'], part_note=note, body=numbered, names=names)
         async with sem:  # 并发上限由设置里的「并发数」控制
-            _note(progress, '第 %d/%d 段 · 发送 %d 字，等待模型返回 …'
-                  % (i + 1, len(spans), len(numbered)))
+            _note(progress, '第 %s 段 · 发送 %d 字，等待模型返回 …' % (tag, len(numbered)))
             t0 = time.time()
-            try:
-                raw = await chat(llm, [
-                    {'role': 'system', 'content': sys_msg},
-                    {'role': 'user', 'content': user_msg},
-                ], temperature=0.45)
-                data = parse_loose(raw)
-            except Exception as e:
-                _note(progress, '第 %d/%d 段 · 失败：%s' % (i + 1, len(spans), e))
-                raise
+            raw = await chat(llm, [
+                {'role': 'system', 'content': sys_msg},
+                {'role': 'user', 'content': user_msg},
+            ], temperature=0.45)
+            data = parse_loose(raw)
         arr = data if isinstance(data, list) else data.get('scenes', [])
         kept = [s for s in arr if s and (s.get('action') or s.get('title'))]
-        _note(progress, '第 %d/%d 段 · 返回 %d 字，拆出 %d 个镜头（%.1fs）'
-              % (i + 1, len(spans), len(raw or ''), len(kept), time.time() - t0))
-        return [(s, c_start, line_spans) for s in kept]
+        _note(progress, '第 %s 段 · 返回 %d 字，拆出 %d 个镜头（%.1fs）'
+              % (tag, len(raw or ''), len(kept), time.time() - t0))
+        return [(s, a, line_spans) for s in kept]
 
-    # 各段互不依赖，并发跑；gather 保持顺序，合并出来的场景仍按原文从左到右
-    results = await asyncio.gather(*[run_one(i, a, b) for i, (a, b) in enumerate(spans)])
-    picked = [item for part in results for item in part]
+    async def retry_split(a, b, tag):
+        """整段失败时对半拆开重试，还不行就放弃这两半。"""
+        mid = _split_point(content, a, b)
+        out = []
+        for k, (s, e) in enumerate(((a, mid), (mid, b))):
+            if e - s < 200:      # 太碎就别试了，多半还是会失败
+                continue
+            sub = '%s%s' % (tag, 'ab'[k])
+            try:
+                out += await run_chunk(s, e, sub)
+            except Exception as e2:
+                _note(progress, '第 %s 段 · 仍然失败，跳过：%s' % (sub, e2))
+        return out
+
+    # 各段互不依赖，并发跑；return_exceptions 保证单段失败不拖垮整章，
+    # gather 保序，合并出来的场景仍按原文从左到右
+    results = await asyncio.gather(
+        *[run_chunk(a, b, '%d/%d' % (i + 1, len(spans))) for i, (a, b) in enumerate(spans)],
+        return_exceptions=True)
+    picked = []
+    for i, (res, (a, b)) in enumerate(zip(results, spans)):
+        if isinstance(res, Exception):
+            _note(progress, '第 %d/%d 段失败，对半重试：%s' % (i + 1, len(spans), res))
+            picked += await retry_split(a, b, '%d/%d' % (i + 1, len(spans)))
+        else:
+            picked += res
 
     _note(progress, '切分完成：共 %d 个场景，开始核对出图串' % len(picked))
 
