@@ -537,6 +537,13 @@ mark.hl.on::before { color: #fff; }
 .mfield textarea { resize: vertical; font-family: var(--mono); font-size: 11.5px; line-height: 1.55; }
 .mrow { display: flex; gap: 12px; }
 .mrow > * { flex: 1; }
+/* 设置里的自定义请求头：一行一个「名称 / 值」，删除只删这一行 */
+.hdr-list { display: flex; flex-direction: column; gap: 6px; }
+.hdr-row { display: flex; gap: 6px; align-items: center; }
+.hdr-row .hdr-k { flex: 0 0 190px; }
+.hdr-row .hdr-v { flex: 1 1 0; min-width: 0; }
+.hdr-row .hdr-del { flex: 0 0 auto; color: var(--muted); padding: 4px 7px; }
+.hdr-row .hdr-del:hover { color: var(--danger); background: #fdf3f2; }
 .note {
   font-size: 11.5px; color: var(--muted); line-height: 1.65;
   background: var(--panel-2); border: 1px solid var(--line);
@@ -880,6 +887,8 @@ mark.hl.on::before { color: #fff; }
   /* 搜索弹框占满一屏时，结果区直接吃掉剩余高度 */
   .search-results { max-height: calc(100dvh - 232px); }
   .mrow { flex-direction: column; gap: 10px; }
+  /* 手机上名称列收窄，值那列才有地方打字 */
+  .hdr-row .hdr-k { flex: 0 0 118px; }
 
   /* --- 触控：按钮 / 小按钮 / 标签都要点得到 --- */
   .btn { min-height: 34px; }

@@ -40,7 +40,11 @@ DEFAULT_SETTINGS = {
                 '青橙低饱和色调, 细腻胶片颗粒, 高细节'),
     'image': {
         'provider': 'comfyui',
-        'comfyUrl': 'http://127.0.0.1:8188',
+        # 云端 ComfyUI（https）。本机部署就改回 http://127.0.0.1:8188
+        # 注意：这台机器出口对「TLS1.2 + 该 SNI」会被 RST，客户端已强制走 TLS1.3，见 comfy.ssl_ctx()
+        'comfyUrl': 'https://comfy.yun.yiruserene.top',
+        # 自定义请求头：{名称: 值}，给挂了认证的反代用（如 Authorization: Basic xxx）
+        'comfyHeaders': {},
         'ckpt': '',
         'width': 1024,
         'height': 576,
@@ -80,6 +84,23 @@ def load_settings():
 def save_settings(s):
     with open(db.SETTINGS_PATH, 'w', encoding='utf-8') as f:
         json.dump(s, f, ensure_ascii=False, indent=2)
+
+
+def comfy_headers(raw=None, cfg=None):
+    """ComfyUI 的自定义请求头，返回 {名称: 值}。
+
+    raw 是前端传来的（页面里可能还没保存的）请求头，dict 或 JSON 字符串都行；
+    没传就用设置里的 image.comfyHeaders。空名一律丢掉，否则 httpx 会拒发。
+    """
+    src = raw
+    if isinstance(src, str):
+        try:
+            src = json.loads(src)
+        except Exception:
+            src = None
+    if not isinstance(src, dict):
+        src = (cfg if cfg is not None else load_settings()['image']).get('comfyHeaders') or {}
+    return {str(k).strip(): str(v) for k, v in src.items() if str(k).strip()}
 
 
 def public_settings(s):
@@ -122,7 +143,9 @@ async def put_settings(req: Request):
         for k, v in (src or {}).items():
             if k in ('hasKey',):
                 continue
-            if isinstance(v, dict) and isinstance(dst.get(k), dict):
+            if k == 'comfyHeaders':   # 请求头整体替换：页面上删掉的那条要真的消失
+                dst[k] = {str(a).strip(): str(b) for a, b in (v or {}).items() if str(a).strip()}
+            elif isinstance(v, dict) and isinstance(dst.get(k), dict):
                 merge(dst[k], v, key_path + '.' + k)
             elif k in ('apiKey',) and (v == '' or v is None):
                 continue  # 空值表示不修改
@@ -1124,7 +1147,8 @@ async def job_cancel(jid: str):
     CANCELED.add(jid)
     db.update_job(jid, status='canceled', stage='已取消')
     if j['status'] == 'running':
-        await comfy.interrupt(load_settings()['image'].get('comfyUrl'))
+        img = load_settings()['image']
+        await comfy.interrupt(img.get('comfyUrl'), comfy_headers(None, img))
     return {'ok': True}
 
 
@@ -1136,6 +1160,19 @@ def friendly_net_error(err, url, label='ComfyUI'):
     """把 httpx 的底层连接错误翻译成人话；label 是后端的名字（ComfyUI / OpenAI 图像接口）"""
     msg = str(err)
     low = msg.lower()
+    # 控制台留一行原始异常（带完整异常链），排查时不用猜是哪层报的
+    print('[net] %s %s · %s' % (label, url, comfy.err_chain(err)), flush=True)
+    if '401' in msg or '403' in msg or 'unauthorized' in low or 'forbidden' in low:
+        return ('%s 拒绝了请求（%s）：服务前面可能挂了认证，去设置 → ComfyUI 出图 → '
+                '自定义请求头里加 Authorization。原始错误：%s' % (label, url, msg))
+    if 'getaddrinfo' in low or 'name or service not known' in low or 'nodename' in low:
+        return ('解析不了 %s 的域名（%s）：地址拼错，或本机 DNS 查不到这个域名。原始错误：%s'
+                % (label, url, msg))
+    if 'ssl' in low or 'tls' in low or 'handshake' in low or 'certificate' in low:
+        return ('和 %s 的 TLS 握手被中断（%s）：这条链路会把「TLS1.2 + 该域名」的连接直接 RST，'
+                '只有 TLS1.3 能过。客户端已强制 TLS1.3；若仍失败，检查 https_proxy 是否接管了连接，'
+                '或对方 https 只开了 TLS1.2（设 COMFY_ALLOW_TLS12=1 可退回自动协商）。原始错误：%s'
+                % (label, url, msg))
     if 'connect' in low or 'connection' in low or 'timeout' in low:
         return '连不上 %s（%s）：确认它已启动、地址端口对得上。原始错误：%s' % (label, url, msg)
     return msg
@@ -1183,6 +1220,7 @@ def pick_image_backend(img_cfg):
 async def run_job(job):
     jid = job['id']
     img_cfg = load_settings()['image']
+    c_hdr = comfy_headers(None, img_cfg)              # ComfyUI 的自定义请求头，下面每个请求都带上
     backend = img_cfg.get('provider') or 'comfyui'   # 出错时用来决定错误信息里报哪个后端
     st, note = start_extract_log(jid, '出图')        # 调用日志：前端按 job id 轮询
     try:
@@ -1209,7 +1247,7 @@ async def run_job(job):
                         note('上传角色参考图 %s' % (row['name'] or cid))
                         with open(p, 'rb') as f:
                             ref_name = await comfy.upload_image(
-                                img_cfg['comfyUrl'], f.read(), 'ref_%s.png' % cid)
+                                img_cfg['comfyUrl'], f.read(), 'ref_%s.png' % cid, c_hdr)
                         break
 
         if jid in CANCELED:
@@ -1242,7 +1280,7 @@ async def run_job(job):
                  % (img_cfg['comfyUrl'], img_cfg.get('width', 1024), img_cfg.get('height', 576),
                     img_cfg.get('steps', 28), img_cfg.get('cfg', 7), seed_used))
             t_q = time.time()
-            pid = await comfy.queue_prompt(img_cfg['comfyUrl'], wf)
+            pid = await comfy.queue_prompt(img_cfg['comfyUrl'], wf, c_hdr)
             note('ComfyUI 接收任务，prompt_id=%s（%.2fs），排队等待出图…' % (pid, time.time() - t_q))
 
             def on_stage(text):
@@ -1251,9 +1289,9 @@ async def run_job(job):
                 db.update_job(jid, stage=text)
 
             t_w = time.time()
-            imgs = await comfy.wait_for(img_cfg['comfyUrl'], pid, on_stage)
+            imgs = await comfy.wait_for(img_cfg['comfyUrl'], pid, on_stage, headers=c_hdr)
             note('ComfyUI 出图完成（%.1fs）：%s' % (time.time() - t_w, imgs[0].get('filename')))
-            data = await comfy.fetch_image(img_cfg['comfyUrl'], imgs[0])
+            data = await comfy.fetch_image(img_cfg['comfyUrl'], imgs[0], c_hdr)
             note('取回图片 %d KB' % round(len(data) / 1024))
             meta = {'backend': 'comfyui', 'promptId': pid, 'filename': imgs[0].get('filename')}
 
@@ -1365,13 +1403,15 @@ async def worker_loop():
 # ---------------- comfy helpers ----------------
 
 @app.get('/api/comfy/ping')
-async def comfy_ping(url: str = None):
+async def comfy_ping(url: str = None, headers: str = None):
+    # headers 是页面里当前填着的自定义请求头（JSON），不传就用已保存的设置
     u = url or load_settings()['image'].get('comfyUrl')
+    h = comfy_headers(headers)
     try:
-        stats = await comfy.ping(u)
+        stats = await comfy.ping(u, h)
     except Exception as e:
         return JSONResponse({'ok': False, 'error': friendly_net_error(e, u)}, status_code=200)
-    groups = await comfy.models(u)
+    groups = await comfy.models(u, h)
     flat = []
     for k, _f, _n, _d in comfy.MODEL_GROUPS:
         for name in groups.get(k) or []:
@@ -1400,11 +1440,12 @@ def default_workflow():
 
 
 @app.get('/api/comfy/workflows')
-async def comfy_workflows(url: str = None):
+async def comfy_workflows(url: str = None, headers: str = None):
     """列出 ComfyUI 里保存的工作流（画布格式的 .json）。"""
     u = url or load_settings()['image'].get('comfyUrl')
+    h = comfy_headers(headers)
     try:
-        items = await comfy.workflows(u)
+        items = await comfy.workflows(u, h)
     except Exception as e:
         return JSONResponse({'ok': False, 'error': friendly_net_error(e, u)}, status_code=200)
     return {'ok': True, 'items': items}
@@ -1415,11 +1456,12 @@ async def comfy_pull_workflow(req: Request):
     """拉一份工作流并转成 API 格式；画布格式会顺手把关键参数换成占位符。"""
     body = await req.json()
     u = (body.get('url') or '').strip() or load_settings()['image'].get('comfyUrl')
+    h = comfy_headers(body.get('headers'))
     path = (body.get('path') or '').strip()
     if not path:
         raise HTTPException(400, '没有指定工作流')
     try:
-        graph = await comfy.read_workflow(u, path)
+        graph = await comfy.read_workflow(u, path, h)
     except Exception as e:
         raise HTTPException(400, friendly_net_error(e, u))
 
@@ -1429,7 +1471,7 @@ async def comfy_pull_workflow(req: Request):
                 'nodes': len(graph), 'bound': [], 'warnings': []}
 
     try:
-        info = await comfy.object_info(u)
+        info = await comfy.object_info(u, headers=h)
     except Exception as e:
         raise HTTPException(400, '拉不到节点定义（object_info）：%s' % e)
     try:

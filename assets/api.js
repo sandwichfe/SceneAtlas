@@ -25,6 +25,14 @@ const API = (() => {
     body: JSON.stringify(body || {}),
   });
 
+  // ComfyUI 的探测接口是 GET：地址和自定义请求头都走查询串，请求头整体 JSON 编码
+  function comfyQuery(url, headers) {
+    const q = [];
+    if (url) q.push('url=' + encodeURIComponent(url));
+    if (headers && Object.keys(headers).length) q.push('headers=' + encodeURIComponent(JSON.stringify(headers)));
+    return q.length ? '?' + q.join('&') : '';
+  }
+
   return {
     getSettings: () => call('/api/settings'),
     saveSettings: (s) => call('/api/settings', JSON_OPTS('PUT', s)),
@@ -76,11 +84,11 @@ const API = (() => {
 
     alignChapter: (cid) => call('/api/chapters/' + cid + '/align', JSON_OPTS('POST', {})),
 
-    comfyPing: (url) => call('/api/comfy/ping' + (url ? '?url=' + encodeURIComponent(url) : '')),
+    comfyPing: (url, headers) => call('/api/comfy/ping' + comfyQuery(url, headers)),
     defaultWorkflow: () => call('/api/default-workflow'),
 
     // ComfyUI 里保存的工作流：列出来 + 拉一份转成 API 格式
-    comfyWorkflows: (url) => call('/api/comfy/workflows' + (url ? '?url=' + encodeURIComponent(url) : '')),
+    comfyWorkflows: (url, headers) => call('/api/comfy/workflows' + comfyQuery(url, headers)),
     comfyPullWorkflow: (cfg) => call('/api/comfy/workflow', JSON_OPTS('POST', cfg)),
 
     uploadCharRef: async (charId, blob) => {

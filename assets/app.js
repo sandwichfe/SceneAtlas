@@ -54,6 +54,7 @@ const DEFAULT_SETTINGS = () => ({
   image: {
     provider: 'comfyui',
     comfyUrl: 'http://127.0.0.1:8188',
+    comfyHeaders: {},   // 自定义请求头：{ 名: 值 }，给挂了认证的反代用
     ckpt: '',
     width: 1024,
     height: 576,
@@ -2315,6 +2316,30 @@ function renderPromptLab(host, items) {
 }
 
 /* ============ 设置 ============ */
+/* 自定义请求头（ComfyUI 挂了认证反代时用）：一行一个 key/value，读成 { 名: 值 } */
+function hdrRowHtml(k, v) {
+  return `<div class="hdr-row">
+    <input class="hdr-k" placeholder="Authorization" value="${esc(k)}">
+    <input class="hdr-v" placeholder="Basic xxx" value="${esc(v)}">
+    <button class="mini-btn hdr-del" title="删除这条">✕</button>
+  </div>`;
+}
+function hdrRowsHtml(obj) {
+  return Object.keys(obj || {}).map(k => hdrRowHtml(k, obj[k])).join('');
+}
+/* 把容器里的行收集成 { 名: 值 }，名字留空的行直接忽略 */
+function readHdrRows(box) {
+  const out = {};
+  box.querySelectorAll('.hdr-row').forEach(row => {
+    const k = row.querySelector('.hdr-k').value.trim();
+    if (k) out[k] = row.querySelector('.hdr-v').value.trim();
+  });
+  return out;
+}
+function bindHdrRows(box) {
+  box.querySelectorAll('.hdr-del').forEach(b => { b.onclick = () => b.closest('.hdr-row').remove(); });
+}
+
 function openSettings() {
   const s = APP.settings;
   // 提示词字段与输入框 id 的对照表：保存和「恢复默认」共用
@@ -2385,6 +2410,11 @@ function openSettings() {
     <div class="mrow">
       <div class="mfield"><label>ComfyUI 地址</label><input id="setComfy" value="${esc(s.image.comfyUrl)}"></div>
     </div>
+    <div class="mfield">
+      <label>自定义请求头 · ComfyUI 前面挂了认证（Basic Auth 等）时填，所有出图请求都会带上</label>
+      <div class="hdr-list" id="setComfyHdrs">${hdrRowsHtml(s.image.comfyHeaders)}</div>
+      <button class="mini-btn" id="btnAddComfyHdr" style="align-self:flex-start;">+ 添加请求头</button>
+    </div>
     <div class="note">出图请求由后端代发，不再需要给 ComfyUI 加 CORS 参数，正常启动即可。点「测试连接」会把 ComfyUI 里所有模型（checkpoints / diffusion_models / text_encoders / vae）拉成下拉，按目录分组标注。</div>
     <div class="mrow">
       <div class="mfield"><label>Checkpoint / UNET</label><input id="setCkpt" value="${esc(s.image.ckpt)}" list="ckptList" placeholder="sd_xl_base_1.0.safetensors"><datalist id="ckptList"></datalist></div>
@@ -2448,6 +2478,7 @@ function openSettings() {
       s.styleZh = m.querySelector('#setStyleZh').value.trim();
       s.image.provider = m.querySelector('#setProv').value;
       s.image.comfyUrl = m.querySelector('#setComfy').value.trim();
+      s.image.comfyHeaders = readHdrRows(m.querySelector('#setComfyHdrs'));
       s.image.ckpt = m.querySelector('#setCkpt').value.trim();
       s.image.width = +m.querySelector('#setW').value || 1024;
       s.image.height = +m.querySelector('#setH').value || 576;
@@ -2482,6 +2513,16 @@ function openSettings() {
   provBox.onchange = () => {
     const tab = setTabs.querySelector(`button[data-tab="${provBox.value === 'openai' ? 'openai' : 'comfy'}"]`);
     if (tab) tab.click();
+  };
+
+  // 自定义请求头：新增 / 删除只动 DOM，保存或测试时再统一读取
+  const hdrBox = m.querySelector('#setComfyHdrs');
+  bindHdrRows(hdrBox);
+  m.querySelector('#btnAddComfyHdr').onclick = () => {
+    hdrBox.insertAdjacentHTML('beforeend', hdrRowHtml('', ''));
+    bindHdrRows(hdrBox);
+    const row = hdrBox.lastElementChild;
+    if (row) row.querySelector('.hdr-k').focus();
   };
 
 
@@ -2560,7 +2601,7 @@ function openSettings() {
     btn.textContent = '连接中…';
     try {
       const url = m.querySelector('#setComfy').value.trim();
-      const res = await API.comfyPing(url);
+      const res = await API.comfyPing(url, readHdrRows(hdrBox));
       if (!res.ok) throw new Error(res.error || '连接失败');
       // 服务端按目录分组返回，这里合成一个下拉，选项上标出所属目录
       const groups = res.groups || {};
@@ -2598,7 +2639,7 @@ function openSettings() {
     btn.textContent = '读取中…';
     try {
       const url = m.querySelector('#setComfy').value.trim();
-      const res = await API.comfyWorkflows(url);
+      const res = await API.comfyWorkflows(url, readHdrRows(hdrBox));
       if (!res.ok) throw new Error(res.error || '读取失败');
       const items = res.items || [];
       wfPick.innerHTML = items.length
@@ -2623,7 +2664,7 @@ function openSettings() {
     btn.textContent = '转换中…';
     try {
       const url = m.querySelector('#setComfy').value.trim();
-      const res = await API.comfyPullWorkflow({ url, path });
+      const res = await API.comfyPullWorkflow({ url, path, headers: readHdrRows(hdrBox) });
       m.querySelector('#setWf').value = res.workflow;
       // 把工作流里的实际参数回填到表单，否则表单还是旧值，看起来像没生效
       const d = res.defaults || {};
