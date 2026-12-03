@@ -996,9 +996,15 @@ async function generateScene(scene, opts = {}) {
       refCharacterIds: refIds,
       seed: opts.seed || null,
     });
-    await API.waitJob(job.id, j => {
-      if (status) status.textContent = j.stage || j.status;
-    });
+    // 出图调用过程（ComfyUI / OpenAI 请求）贴到右下角日志面板
+    const log = watchExtractLog(job.id, `出图 · ${scene.title || '场景'}`);
+    try {
+      await API.waitJob(job.id, j => {
+        if (status) status.textContent = j.stage || j.status;
+      });
+    } finally {
+      await log.stop();
+    }
     const fresh = await Store.get('scenes', scene.id);
     if (fresh) Object.assign(scene, fresh);
     if (status) status.textContent = '完成';
@@ -1376,7 +1382,12 @@ function openSnipPanel(info) {
           srcStart: info.start, srcEnd: info.end, text: info.text,
           prompt: withStyle(use), promptZh: zh, promptEn: en,
         });
-        await API.waitJob(res.job.id, j => { btn.textContent = j.stage || '出图中…'; });
+        const log = watchExtractLog(res.job.id, '出图 · 选中这段');
+        try {
+          await API.waitJob(res.job.id, j => { btn.textContent = j.stage || '出图中…'; });
+        } finally {
+          await log.stop();
+        }
         await refreshSnips();
         closeModal();
         // 出图成功后直接切到「配图」，否则用户看不到刚出的这张
@@ -1486,7 +1497,12 @@ async function openSnipDetail(sp) {
       btn.textContent = '出图中…';
       try {
         const res = await API.generateSnip(sp.id, { prompt: prompt });
-        await API.waitJob(res.job.id, j => { btn.textContent = j.stage || '出图中…'; });
+        const log = watchExtractLog(res.job.id, '出图 · 再出一张');
+        try {
+          await API.waitJob(res.job.id, j => { btn.textContent = j.stage || '出图中…'; });
+        } finally {
+          await log.stop();
+        }
         await refreshSnips();
         closeModal();
         APP.view = 'snips';   // 再出一张后同样跳到「配图」
