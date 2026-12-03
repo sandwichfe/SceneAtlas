@@ -1191,8 +1191,66 @@ function setProgress(on, cur, total, text) {
 /* 调用过程面板：后端把每一段 / 每一批模型请求写进日志，这里轮询贴出来 */
 const OpLog = (() => {
   function box() { return $('#opLog'); }
+
+  // 限制在视口内：左右上下都留 4px 的边，窗口比面板还小时贴左上角
+  function clamp(b, l, t) {
+    const r = b.getBoundingClientRect();
+    const maxL = Math.max(4, window.innerWidth - r.width - 4);
+    const maxT = Math.max(4, window.innerHeight - r.height - 4);
+    return [Math.min(Math.max(4, l), maxL), Math.min(Math.max(4, t), maxT)];
+  }
+
+  /* 按住标题栏拖动面板：首次拖动时把 right/bottom 定位换算成 left/top */
+  function initDrag() {
+    const b = box();
+    const head = b.querySelector('.op-log-head');
+    if (!head || head.dataset.dragReady) return;   // 只绑一次
+    head.dataset.dragReady = '1';
+    let dx = 0, dy = 0, dragging = false;
+
+    head.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || e.target.closest('button')) return;   // 关闭按钮不参与拖动
+      const r = b.getBoundingClientRect();
+      b.style.left = r.left + 'px';
+      b.style.top = r.top + 'px';
+      b.style.right = 'auto';
+      b.style.bottom = 'auto';
+      dx = e.clientX - r.left;
+      dy = e.clientY - r.top;
+      dragging = true;
+      head.setPointerCapture(e.pointerId);
+      b.classList.add('dragging');
+      e.preventDefault();
+    });
+
+    head.addEventListener('pointermove', e => {
+      if (!dragging) return;
+      const [l, t] = clamp(b, e.clientX - dx, e.clientY - dy);
+      b.style.left = l + 'px';
+      b.style.top = t + 'px';
+    });
+
+    const end = e => {
+      if (!dragging) return;
+      dragging = false;
+      b.classList.remove('dragging');
+      if (head.hasPointerCapture(e.pointerId)) head.releasePointerCapture(e.pointerId);
+    };
+    head.addEventListener('pointerup', end);
+    head.addEventListener('pointercancel', end);
+
+    // 拖动过之后再缩窗口，把面板拉回可视区域，别飘到屏幕外
+    window.addEventListener('resize', () => {
+      if (!b.style.left) return;
+      const [l, t] = clamp(b, parseFloat(b.style.left), parseFloat(b.style.top));
+      b.style.left = l + 'px';
+      b.style.top = t + 'px';
+    });
+  }
+
   function open(title) {
     const b = box();
+    initDrag();
     b.querySelector('.op-log-title').textContent = title || '调用过程';
     b.querySelector('.op-log-body').innerHTML = '';
     b.classList.remove('hidden');
@@ -1962,7 +2020,7 @@ async function openRefPicker(c, listModal) {
   let shown = REF_PICK_PAGE;
 
   const paint = () => {
-    const pool = onlyScene ? imgs.filter(x => !x.snipId) : imgs;
+    const pool = onlyScene ? imgs.filter(x => x.kind === 'scene') : imgs;
     body.innerHTML = `
       <div class="ref-bar">
         <span>共 ${pool.length} 张</span>
@@ -2361,7 +2419,7 @@ async function openSnipDetail(sp) {
   });
 }
 
-/* ============ 提示词台（粘正文直接生成提示词，不落库） ============ */
+/* ============ 自定义出图（粘正文生成提示词，挑一条直接出图并存历史） ============ */
 function withStyle(prompt) {
   const style = (isZh() ? (APP.settings.styleZh || APP.settings.style) : APP.settings.style) || '';
   const head = style.trim().replace(/[,，\s]+$/, '');
@@ -2391,25 +2449,131 @@ async function copyText(text) {
   ta.remove();
 }
 
+const CUSTOM_PAGE = 24;   // 历史一次铺多少张，攒多了也不至于一次渲染几百个 img
+
 function openPromptLab() {
-  const m = openModal('生成提示词', `
-    <div class="note">粘一段小说正文，直接调模型拆镜头并写出中英出图串。这里只试写：不导入、不落库。复制出去的内容会自动拼上「设置」里的风格词，需要先填好 Base URL / 模型 / API Key。</div>
+  const m = openModal('自定义出图', `
+    <div class="note">粘一段小说正文，先让模型拆镜头并写出中英出图串；挑一条、改完直接出图。这里出的图<b>单独保存</b>到本作品的「出图历史」，不进分镜，也不进选段配图。提示词会自动拼上「设置」里的风格词。</div>
     <div class="mfield"><label>小说原文</label>
-      <textarea id="plText" rows="7" spellcheck="false" placeholder="粘一段 500-3000 字的正文，太短模型切不出镜头"></textarea></div>
+      <textarea id="plText" rows="6" spellcheck="false" placeholder="粘一段 500-3000 字的正文，太短模型切不出镜头"></textarea></div>
     <div class="mrow">
       <div class="mfield" style="flex:0 0 120px;"><label>镜头数</label>
         <input id="plLimit" type="number" min="1" max="8" value="4"></div>
       <div class="mfield" style="flex:0 0 auto;"><label>&nbsp;</label>
         <button id="plFill" class="btn sm ghost" style="white-space:nowrap;">用当前章节原文</button></div>
     </div>
+    <div class="mfield"><label>直接写出图提示词<span class="lab-hint">不走模型，原样送出，不拼风格词</span></label>
+      <div class="pl-direct">
+        <textarea id="plDirect" rows="3" spellcheck="false" placeholder="例：cinematic still, a lone woman on a rainy rooftop at night, neon reflections, 35mm"></textarea>
+        <button id="plDirectGen" class="btn sm">出图</button>
+      </div></div>
     <div id="plResult"></div>
+    <div class="pl-hist-head">
+      <span>出图历史</span>
+      <span id="plHistCount" class="pl-hist-count"></span>
+      <button id="plHistMore" class="mini-btn hidden">加载更多</button>
+    </div>
+    <div id="plHistory" class="pl-hist"><div class="note">读取中…</div></div>
   `, [
     { text: '关闭', act: closeModal },
-    { text: '生成', primary: true, act: () => run() },
+    { text: '生成提示词', primary: true, act: () => run() },
   ], 'wide');
 
   const ta = m.querySelector('#plText');
   const res = m.querySelector('#plResult');
+  const hist = m.querySelector('#plHistory');
+  const histMore = m.querySelector('#plHistMore');
+  let histImgs = [];        // 出图历史：最新出的在前
+  let shown = CUSTOM_PAGE;
+
+  // 历史缩略图：点图看大图，右上角删；只铺前 shown 张，多的点「加载更多」
+  function paintHistory() {
+    m.querySelector('#plHistCount').textContent = histImgs.length ? `共 ${histImgs.length} 张` : '';
+    histMore.classList.toggle('hidden', histImgs.length <= shown);
+    if (!histImgs.length) {
+      hist.innerHTML = '<div class="note">还没有自定义出图。上面挑一条提示词点「出图」，就会留在历史里。</div>';
+      return;
+    }
+    hist.innerHTML = `<div class="pl-hist-grid">${histImgs.slice(0, shown).map(im => `
+      <div class="pl-hist-item" data-iid="${im.id}" title="${esc(im.prompt || '')}">
+        <img src="${im.thumbUrl}" loading="lazy" alt="">
+        <span class="pl-hist-when">${fmtWhen(im.createdAt)}</span>
+        <button class="mini-btn pl-hist-del" data-del="${im.id}" title="删除这张">✕</button>
+      </div>`).join('')}</div>`;
+    hist.querySelectorAll('.pl-hist-item').forEach(item => {
+      item.onclick = e => {
+        if (e.target.closest('[data-del]')) return;   // 删除按钮自己处理，别顺手打开大图
+        const im = histImgs.find(x => x.id === item.dataset.iid);
+        if (im) previewImage(im.url, im.prompt || '自定义出图');
+      };
+    });
+    hist.querySelectorAll('[data-del]').forEach(btn => {
+      btn.onclick = async e => {
+        e.stopPropagation();
+        if (!confirm('删除这张图？删了就找不回来了')) return;
+        try {
+          await Store.del('images', btn.dataset.del);
+          await loadHistory();
+          toast('已删除', 'ok');
+        } catch (err) { toast(err.message, 'err'); }
+      };
+    });
+  }
+
+  async function loadHistory() {
+    try {
+      histImgs = (await API.customImages()) || [];
+    } catch (e) {
+      hist.innerHTML = `<div class="note err">历史没取到：${esc(e.message)}</div>`;
+      return;
+    }
+    paintHistory();
+  }
+
+  histMore.onclick = () => { shown += CUSTOM_PAGE; paintHistory(); };
+
+  // 出一张自定义图：提示词怎么来的不管，出完把「出图历史」刷一遍
+  async function genImage(prompt, btn) {
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '出图中…';
+    try {
+      const job = await API.customGenerate({ prompt, seed: null });
+      // 出图过程同样贴到右下角日志面板
+      const log = watchExtractLog(job.id, '出图 · 自定义');
+      try {
+        await API.waitJob(job.id, j => { btn.textContent = j.stage || '出图中…'; });
+      } finally {
+        await log.stop();
+      }
+      shown = Math.max(shown, CUSTOM_PAGE);   // 新图在历史第一条，保证它被铺出来
+      await loadHistory();
+      m.querySelector('.pl-hist-head').scrollIntoView({ block: 'nearest' });
+      toast('已生成，存入出图历史', 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = old;
+    }
+  }
+
+  // 用卡片里（可改过）的提示词出图：按当前语言取，没写就退回另一种，并拼上风格词
+  function generateFromCard(btn) {
+    const card = btn.closest('.lab-card');
+    const zh = card.querySelector('[data-k="promptZh"]').value.trim();
+    const en = card.querySelector('[data-k="promptEn"]').value.trim();
+    const use = isZh() ? (zh || en) : (en || zh);
+    if (!use) { toast('这条提示词是空的，先写一条', 'err'); return; }
+    genImage(withStyle(use), btn);
+  }
+
+  // 直接写的提示词：原样送出，方便完全自己控词
+  m.querySelector('#plDirectGen').onclick = () => {
+    const p = m.querySelector('#plDirect').value.trim();
+    if (!p) { toast('先写一条提示词', 'err'); return; }
+    genImage(p, m.querySelector('#plDirectGen'));
+  };
 
   m.querySelector('#plFill').onclick = async () => {
     const ch = APP.curChapter;
@@ -2436,7 +2600,7 @@ function openPromptLab() {
     const log = watchExtractLog('__lab__', '生成提示词 · 调用过程');
     try {
       const out = await API.previewPrompts(text, +m.querySelector('#plLimit').value || 4);
-      renderPromptLab(res, out.items || []);
+      renderPromptLab(res, out.items || [], generateFromCard);
       toast(`生成 ${out.items.length} 个镜头`, 'ok');
     } catch (e) {
       res.innerHTML = `<div class="note err">${esc(e.message)}</div>`;
@@ -2447,10 +2611,13 @@ function openPromptLab() {
       btn.textContent = old;
     }
   }
+
+  loadHistory();   // 打开弹窗就把历史铺出来，不用先出图才看得到
 }
 
-function renderPromptLab(host, items) {
+function renderPromptLab(host, items, onGenerate) {
   if (!items.length) { host.innerHTML = '<div class="note">模型没有返回可用镜头，换个模型再试</div>'; return; }
+  const genLabel = `出图 · ${isZh() ? '中文' : 'EN'}串`;   // 跟「最终提示词」的语言一致
   host.innerHTML = items.map((it, i) => {
     const tags = [it.place, it.time, it.shot, ...(it.keyObjects || [])]
       .filter(Boolean).map(t => `<span class="tag">${esc(t)}</span>`).join('');
@@ -2463,19 +2630,26 @@ function renderPromptLab(host, items) {
         <div class="sc-tags">${tags}</div>
         <div class="lab-line">
           <span class="lab-tag">中文</span>
-          <span class="lab-text">${esc(withStyle(it.promptZh) || '（模型没写这条）')}</span>
-          <button class="mini-btn" data-di="${i}" data-dk="promptZh">复制</button>
+          <textarea class="lab-edit" data-k="promptZh" rows="3" spellcheck="false">${esc(it.promptZh || '')}</textarea>
+          <button class="mini-btn" data-copy="promptZh">复制</button>
         </div>
         <div class="lab-line">
           <span class="lab-tag">EN</span>
-          <span class="lab-text">${esc(withStyle(it.promptEn) || '（模型没写这条）')}</span>
-          <button class="mini-btn" data-di="${i}" data-dk="promptEn">复制</button>
+          <textarea class="lab-edit" data-k="promptEn" rows="3" spellcheck="false">${esc(it.promptEn || '')}</textarea>
+          <button class="mini-btn" data-copy="promptEn">复制</button>
         </div>
+        <div class="lab-foot"><button class="btn sm" data-gen>${genLabel}</button></div>
       </article>`;
   }).join('');
-  host.querySelectorAll('.lab-line .mini-btn').forEach(b => {
-    b.onclick = () => copyText(withStyle(items[+b.dataset.di][b.dataset.dk]));
+  // 复制和出图都读文本框里的当前值：用户改过的才是要用的
+  host.querySelectorAll('[data-copy]').forEach(b => {
+    b.onclick = () => {
+      const box = b.closest('.lab-card').querySelector(`[data-k="${b.dataset.copy}"]`);
+      if (!box.value.trim()) { toast('这条是空的，先把提示词写上', 'err'); return; }
+      copyText(withStyle(box.value));
+    };
   });
+  host.querySelectorAll('[data-gen]').forEach(b => { b.onclick = () => onGenerate(b); });
 }
 
 /* ============ 设置 ============ */
@@ -2969,7 +3143,12 @@ function openModal(title, html, buttons = [], size) {
   document.addEventListener('keydown', escClose);
   return box;
 }
-function escClose(e) { if (e.key === 'Escape') closeModal(); }
+function escClose(e) {
+  if (e.key !== 'Escape') return;
+  // 大图预览盖在弹窗上时，Esc 只关预览，别顺手把底下的弹窗也关掉
+  if (document.querySelector('.img-preview')) return;
+  closeModal();
+}
 function closeModal() {
   const m = modalStack.pop();
   if (m) m.remove();

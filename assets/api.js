@@ -72,6 +72,10 @@ const API = (() => {
 
     generate: (payload) => call('/api/generate', JSON_OPTS('POST', payload)),
 
+    // 自定义出图：不挂分镜/选段，出的图按作品存进「出图历史」
+    customGenerate: (payload) => call('/api/custom/generate', JSON_OPTS('POST', payload)),
+    customImages: () => call('/api/custom/images'),
+
     // 原文选段配图：和分镜是两套数据，接口也分开
     listSnips: (chapterId) => call('/api/snips' + (chapterId ? '?chapterId=' + encodeURIComponent(chapterId) : '')),
     createSnip: (payload) => call('/api/snips', JSON_OPTS('POST', payload)),

@@ -100,7 +100,8 @@ CREATE TABLE IF NOT EXISTS images (
   prompt TEXT,
   seed INTEGER,
   created_at INTEGER,
-  meta TEXT
+  meta TEXT,
+  kind TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_images_scene ON images(scene_id);
 -- 选段配图：原文里随手选的一段文字，和分镜是两套东西，不共用 scenes
@@ -164,6 +165,10 @@ def init():
         if 'snip_id' not in have:
             c.execute('ALTER TABLE images ADD COLUMN snip_id TEXT')
         c.execute('CREATE INDEX IF NOT EXISTS idx_images_snip ON images(snip_id)')
+        # 图片来源：scene=分镜 / snip=选段配图 / custom=自定义出图（不挂场景也不挂选段，只按作品留历史）
+        if 'kind' not in have:
+            c.execute('ALTER TABLE images ADD COLUMN kind TEXT')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_images_kind ON images(kind)')
         # 老数据修复：早期 add_image 漏写 snip_id，选段配图落库后挂不上选段。
         # 用 jobs.image_id 反查补回，并把受影响选段的封面/张数重算一遍。
         fixed = c.execute(
@@ -177,6 +182,9 @@ def init():
                              (sid,)).fetchall()
             c.execute('UPDATE snips SET image_count=?, latest_image_id=? WHERE id=?',
                       (len(rows), rows[0]['id'] if rows else None, sid))
+        # 老图补来源类型（放在上面 snip_id 修复之后）：挂选段的是选段图，其余是分镜图
+        c.execute("UPDATE images SET kind=CASE WHEN snip_id IS NOT NULL THEN 'snip' ELSE 'scene' END "
+                  "WHERE kind IS NULL")
         have = {r[1] for r in c.execute('PRAGMA table_info(jobs)')}
         for col, kind in (('snip_id', 'TEXT'), ('kind', 'TEXT')):
             if col not in have:
@@ -815,6 +823,7 @@ def image_out(r, url_prefix='/api/images'):
         'id': r['id'], 'sceneId': r['scene_id'], 'chapterId': r['chapter_id'],
         'snipId': r['snip_id'] if 'snip_id' in keys else None,
         'bookId': r['book_id'] if 'book_id' in keys else None,
+        'kind': r['kind'] if 'kind' in keys and r['kind'] else 'scene',
         'prompt': r['prompt'] or '', 'seed': r['seed'] or 0,
         'createdAt': r['created_at'] or 0,
         'meta': _loads(r['meta'], {}),
@@ -829,14 +838,16 @@ def add_image(rec):
         if not bid:
             r = c.execute('SELECT book_id FROM chapters WHERE id=?', (rec.get('chapter_id'),)).fetchone()
             bid = r['book_id'] if r else current_book_id()
+        # 来源类型没传就按挂载位置推断：挂选段的是选段图，其余当分镜图
+        kind = rec.get('kind') or ('snip' if rec.get('snip_id') else 'scene')
         # snip_id 必须一起写：选段配图靠它挂到选段上（先前漏写导致图落库后查不到）
         c.execute(
             'INSERT INTO images (id, book_id, scene_id, snip_id, chapter_id, path, thumb_path, '
-            'prompt, seed, created_at, meta) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            'prompt, seed, created_at, meta, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
             (rec['id'], bid, rec['scene_id'], rec.get('snip_id'), rec['chapter_id'],
              rec['path'], rec.get('thumb_path'),
              rec.get('prompt', ''), rec.get('seed', 0), int(time.time() * 1000),
-             json.dumps(rec.get('meta') or {}, ensure_ascii=False)),
+             json.dumps(rec.get('meta') or {}, ensure_ascii=False), kind),
         )
         r = c.execute('SELECT * FROM images WHERE id=?', (rec['id'],)).fetchone()
     touch_book(bid)
@@ -849,13 +860,16 @@ def get_image(img_id):
     return r
 
 
-def list_images(scene_id=None, snip_id=None):
+def list_images(scene_id=None, snip_id=None, kind=None):
     with conn() as c:
         if snip_id:
             rows = c.execute('SELECT * FROM images WHERE snip_id=? ORDER BY created_at DESC',
                              (snip_id,)).fetchall()
         elif scene_id:
             rows = c.execute('SELECT * FROM images WHERE scene_id=? ORDER BY created_at DESC', (scene_id,)).fetchall()
+        elif kind:
+            rows = c.execute('SELECT * FROM images WHERE book_id=? AND kind=? ORDER BY created_at DESC',
+                             (current_book_id(), kind)).fetchall()
         else:
             rows = c.execute('SELECT * FROM images WHERE book_id=? ORDER BY created_at DESC',
                              (current_book_id(),)).fetchall()

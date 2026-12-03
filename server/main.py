@@ -845,11 +845,13 @@ def image_del(iid: str):
     r = db.get_image(iid)
     db.delete_image(iid)
     if r:
-        # 场景图和选段图分开回算，各自更新自己的封面
-        if 'snip_id' in r.keys() and r['snip_id']:
-            db.recount_snip_images(r['snip_id'])
-        else:
-            db.recount_scene_images(r['scene_id'])
+        # 场景图和选段图分开回算，各自更新自己的封面；自定义出图不挂卡片，不用回算
+        kind = r['kind'] if 'kind' in r.keys() else None
+        if kind != 'custom':
+            if 'snip_id' in r.keys() and r['snip_id']:
+                db.recount_snip_images(r['snip_id'])
+            else:
+                db.recount_scene_images(r['scene_id'])
     return {'ok': True}
 
 
@@ -1131,6 +1133,28 @@ def snips_delete(sid: str):
     return {'ok': True}
 
 
+# ---------------- 自定义出图（不挂分镜/选段，只按作品留历史） ----------------
+# 提示词台出来的图存这里：images.kind='custom'，历史列表按时间倒序取。
+
+@app.get('/api/custom/images')
+def custom_images():
+    return db.list_images(kind='custom')
+
+
+@app.post('/api/custom/generate')
+async def custom_generate(req: Request):
+    """自定义提示词出图：入库时打上 kind=custom，和分镜图、选段图彻底分开。"""
+    body = await req.json()
+    prompt = (body.get('prompt') or '').strip()
+    if not prompt:
+        raise HTTPException(400, '提示词是空的')
+    seed = body.get('seed')
+    if seed in (None, ''):
+        seed = int(time.time() * 1000) % (10 ** 15)
+    ref_ids = body.get('refCharacterIds') or []
+    return db.add_job(None, prompt, seed, ref_ids, kind='custom')
+
+
 @app.get('/api/jobs/{jid}')
 def job_get(jid: str):
     j = db.get_job(jid)
@@ -1311,14 +1335,22 @@ async def run_job(job):
             snip = db.get_snip(job['snipId'])
             db.add_image({
                 'id': iid, 'scene_id': None, 'snip_id': job['snipId'],
-                'chapter_id': (snip or {}).get('chapterId'),
+                'chapter_id': (snip or {}).get('chapterId'), 'kind': 'snip',
                 'path': fname, 'thumb_path': thumb, 'prompt': job['prompt'],
                 'seed': seed_used, 'meta': meta,
             })
             db.recount_snip_images(job['snipId'])
+        elif job.get('kind') == 'custom':
+            # 自定义出图：不挂场景也不挂选段，只按作品留一份历史，和两套配图完全分开
+            db.add_image({
+                'id': iid, 'scene_id': None, 'snip_id': None, 'chapter_id': None,
+                'kind': 'custom',
+                'path': fname, 'thumb_path': thumb, 'prompt': job['prompt'],
+                'seed': seed_used, 'meta': meta,
+            })
         else:
             db.add_image({
-                'id': iid, 'scene_id': job['sceneId'],
+                'id': iid, 'scene_id': job['sceneId'], 'kind': 'scene',
                 'chapter_id': (db.get_scene(job['sceneId']) or {}).get('chapterId'),
                 'path': fname, 'thumb_path': thumb, 'prompt': job['prompt'],
                 'seed': seed_used, 'meta': meta,
