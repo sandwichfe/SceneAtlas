@@ -2421,6 +2421,7 @@ function openSettings() {
       <div class="mfield" style="flex:0 0 118px;"><label>&nbsp;</label><button class="btn sm" id="btnPingComfy" style="white-space:nowrap;">测试连接</button></div>
     </div>
     <div class="note" id="ckptNote"></div>
+    <div class="note warn" id="comfyWarn" style="display:none;"></div>
     <div class="mrow">
       <div class="mfield"><label>宽</label><input id="setW" type="number" value="${s.image.width}"></div>
       <div class="mfield"><label>高</label><input id="setH" type="number" value="${s.image.height}"></div>
@@ -2494,9 +2495,17 @@ function openSettings() {
       s.image.openai.apiKey = m.querySelector('#setImgKey').value.trim();
       s.image.openai.size = m.querySelector('#setImgSize').value.trim();
       await saveSettings();
+      const provState = measureProviders();   // 关弹窗前读输入框，关掉后就读不到了
       closeModal();
       render();
-      toast('已保存', 'ok');
+      // 选了 ComfyUI 却没配全时，别只报「已保存」，把实际会走哪套说清楚
+      if (provState.prov === 'comfyui' && !provState.comfyReady) {
+        toast(provState.openaiReady
+          ? '已保存：ComfyUI 没配全，出图会自动走 OpenAI 兼容图像接口'
+          : '已保存：但两套出图后端都没配全，出图会失败', 'err');
+      } else {
+        toast('已保存', 'ok');
+      }
     } },
   ], 'wide');
 
@@ -2514,6 +2523,51 @@ function openSettings() {
     const tab = setTabs.querySelector(`button[data-tab="${provBox.value === 'openai' ? 'openai' : 'comfy'}"]`);
     if (tab) tab.click();
   };
+
+  // 出图后端自检：选了 ComfyUI 但没配全时，后端会静默回退到另一套，
+  // 这里提前把原因写在 ComfyUI 页上，免得用户以为切换已经生效（判定与后端 pick_image_backend 对齐）
+  const comfyWarn = m.querySelector('#comfyWarn');
+  function measureProviders() {
+    // 模板留空时后端会用默认模板，默认模板带 {{ckpt}}，所以同样需要 Checkpoint
+    const wf = m.querySelector('#setWf').value.trim();
+    const needCkpt = wf ? wf.indexOf('{{ckpt}}') >= 0 : true;
+    const lacks = [];
+    if (!m.querySelector('#setComfy').value.trim()) lacks.push('ComfyUI 地址为空');
+    if (needCkpt && !m.querySelector('#setCkpt').value.trim()) lacks.push('没选 Checkpoint / UNET（当前模板要用 {{ckpt}}）');
+    return {
+      prov: m.querySelector('#setProv').value,
+      lacks: lacks,
+      comfyReady: lacks.length === 0,
+      // OpenAI 那套要 Base URL + 模型名都填了才算配全
+      openaiReady: !!m.querySelector('#setImgBase').value.trim() && !!m.querySelector('#setImgModel').value.trim(),
+    };
+  }
+  function updateComfyWarn() {
+    const p = measureProviders();
+    let msg = '';
+    let cls = '';
+    if (p.prov === 'comfyui' && !p.comfyReady) {
+      if (p.openaiReady) {
+        msg = '已选「本地 ComfyUI」，但还没配全：' + p.lacks.join('；') +
+              '。现在出图会自动改走「OpenAI 兼容图像接口」，选了 ComfyUI 也不会生效。';
+        cls = 'note warn';
+      } else {
+        msg = '已选「本地 ComfyUI」，但还没配全：' + p.lacks.join('；') +
+              '；「OpenAI 兼容图像接口」也没填 Base URL + 模型，现在出图会直接失败。';
+        cls = 'note err';
+      }
+    }
+    comfyWarn.textContent = msg;
+    comfyWarn.className = cls;
+    comfyWarn.style.display = msg ? '' : 'none';
+  }
+  ['#setProv', '#setComfy', '#setCkpt', '#setWf', '#setImgBase', '#setImgModel'].forEach(sel => {
+    const el = m.querySelector(sel);
+    if (!el) return;
+    el.addEventListener('input', updateComfyWarn);
+    el.addEventListener('change', updateComfyWarn);
+  });
+  updateComfyWarn();
 
   // 自定义请求头：新增 / 删除只动 DOM，保存或测试时再统一读取
   const hdrBox = m.querySelector('#setComfyHdrs');
@@ -2616,6 +2670,7 @@ function openSettings() {
       const box = m.querySelector('#setCkpt');
       const cps = groups.checkpoints || [];
       if (!box.value && cps.length) box.value = cps[0];
+      updateComfyWarn();   // 自动填了 Checkpoint，提示要跟着变（仍需点「保存」才写盘）
       if (box.value && cps.indexOf(box.value) < 0) {
         toast(`共 ${all.length} 个模型；但「${box.value}」不在 checkpoints 里，当前默认模板提交会失败`, 'err');
       } else if (all.length) {

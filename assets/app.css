@@ -728,6 +728,8 @@ mark.hl.on::before { color: #fff; }
 
 /* ---------- 提示词台 ---------- */
 .note.err { border-left-color: var(--danger); color: #7d2b25; background: #fdf3f2; }
+/* 设置页里「选了 A 但没配全、会被自动改成 B」这类提醒 */
+.note.warn { border-left-color: var(--warn); color: #7a5412; background: #fdf8ee; }
 #plResult { display: flex; flex-direction: column; gap: 10px; }
 .lab-card {
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2);
