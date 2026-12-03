@@ -114,6 +114,13 @@
 - 每批从 8 段降到 3 段，让单次思考本身变短
 - 不为省 token 而压额度
 
+**同一个坑踩了第二次**：只把 `scan_names` 的额度改大，忘了 `confirm_names`，
+结果 322 个候选词一次性确认时又撞上 4096 的 length。现在确认环节也按
+`SCAN_CONFIRM_BATCH`（60 个词）分批，单批失败只跳过那一批。
+
+教训：**凡是"让模型读一坨东西再吐 JSON"的调用，都要同时检查额度 + 输入规模**，
+两者缺一都会在思考阶段被截断。
+
 ### 5.2 单批失败没有隔离，前面白跑
 
 **现象**：第 4 批失败后，整个扫描抛 400，前 3 批累计的 148 个名字全部丢失。
@@ -163,7 +170,8 @@
 | `SCAN_MIN_CHAPTER_CHARS` | main.py | 500 | 低于此字数不参与抽样 |
 | `SCAN_GUESS_MIN` | main.py | 5 | 台词候选的全书出现次数下限 |
 | `SCAN_GUESS_RATIO` | main.py | 40 | 全文次数 ÷ 说话次数，超过则判定为普通词 |
-| `max_tokens` | llm.py `scan_names` | 16384 | 含思考的总额度 |
+| `SCAN_CONFIRM_BATCH` | main.py | 60 | 确认环节每批多少个候选词 |
+| `max_tokens` | llm.py `scan_names` / `confirm_names` | 16384 | 含思考的总额度 |
 
 调参建议：
 

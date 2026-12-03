@@ -579,6 +579,7 @@ SCAN_GUESS_CAP = 400   # 最多拿多少个候选去让模型确认，控制提�
 # 普通词的判别器：「还是说道」偶尔出现，但"还是"全书到处都是。
 # 全文出现次数 ÷ 说话次数，人名的比值一般在 10~30，副词/名词轻松破百。
 SCAN_GUESS_RATIO = 40
+SCAN_CONFIRM_BATCH = 60   # 确认环节每批多少个候选词，太多会让模型思考失控
 
 
 def _clean_guess(n):
@@ -715,16 +716,22 @@ async def characters_scan(req: Request):
     fresh = [n for n, _ in guessed if n not in seen]
     note('抓到 %d 个高频候选，其中 %d 个是新的' % (len(guessed), len(fresh)))
     if fresh:
-        note('让模型确认这批候选里哪些是人名…')
-        try:
-            for n in await llm.confirm_names(cfg, fresh):
+        # 候选可能几百个，一次全塞进去模型容易在思考阶段就耗尽额度，按小批切
+        parts = [fresh[i:i + SCAN_CONFIRM_BATCH]
+                 for i in range(0, len(fresh), SCAN_CONFIRM_BATCH)]
+        note('让模型确认这 %d 个候选（分 %d 批）…' % (len(fresh), len(parts)))
+        for i, part in enumerate(parts):
+            try:
+                got = await llm.confirm_names(cfg, part)
+            except Exception as e:
+                # 这一批确认不出来就先不塞，免得噪声污染排名
+                note('  第 %d/%d 批确认失败，跳过：%s' % (i + 1, len(parts), e))
+                continue
+            for n in got:
                 if n not in seen:
                     seen.add(n)
                     names.append(n)
-            note('确认后累计 %d 个候选名字' % len(names))
-        except Exception as e:
-            # 确认失败就别往里塞，免得噪声污染排名
-            note('确认失败，只用抽样结果：%s' % e)
+            note('  第 %d/%d 批完成，累计 %d 个候选名字' % (i + 1, len(parts), len(names)))
 
     if not names:
         st['running'] = False

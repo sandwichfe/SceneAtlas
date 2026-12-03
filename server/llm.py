@@ -154,7 +154,8 @@ async def confirm_names(llm, words):
     content = await chat(llm, [
         {'role': 'system', 'content': SCAN_SYS},
         {'role': 'user', 'content': _fill(SCAN_CONFIRM_USER, '人物确认', body='、'.join(words))},
-    ], temperature=0.1, max_tokens=4096)
+    # 和 scan_names 一样：思考计入额度，给足；调用方按批切好候选，单批不会太长
+    ], temperature=0.1, max_tokens=16384)
     data = parse_loose(content)
     raw = data.get('names') if isinstance(data, dict) else data
     return [str(n or '').strip() for n in (raw or []) if str(n or '').strip()]
