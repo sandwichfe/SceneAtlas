@@ -272,6 +272,12 @@ async def chapter_put(cid: str, req: Request):
     return db.update_chapter(cid, **allowed)
 
 
+@app.get('/api/search')
+def search(q: str = '', perChapter: int = 5):
+    """全书关键字搜索：返回命中的章节标题与命中段落，侧栏搜索结果列表用。"""
+    return db.search_chapters(q, per_chapter=max(1, min(perChapter, 20)))
+
+
 # ---------------- 导入解析（切章在后端做，前端只负责传文本/文件） ----------------
 
 MAX_IMPORT_BYTES = 40 * 1024 * 1024
@@ -390,6 +396,176 @@ async def character_put(cid: str, req: Request):
 def character_del(cid: str):
     db.delete_character(cid)
     return {'ok': True}
+
+
+# ---------------- 角色出场索引 / 外观补写 ----------------
+# 「补齐外观」的选段来源：纯本地检索全书正文，不调模型。
+# 一个角色常被多个称呼指代，name + aliases 一并参与匹配，命中的段落原文回给前端挑。
+
+OCC_HIT_LIMIT = 12   # 每个角色最多回多少处片段，够挑就行
+OCC_WIN = 110        # 段落过长时，围绕命中点前后各取多少字
+_SENT_END = '。！？!?…”」』\n'
+
+
+def _char_names(ch):
+    """名字 + 别名：去重、去空、丢掉单字（单字检索误命中太多）。"""
+    out = []
+    for n in [ch.get('name')] + list(ch.get('aliases') or []):
+        n = (n or '').strip()
+        if len(n) >= 2 and n not in out:
+            out.append(n)
+    return out
+
+
+def _piece_at(text, start, end):
+    """把命中区间扩成一段可读原文，返回 (start, end, snippet)。
+    优先整段；段落太长就围绕命中点取窗口，再往两侧对齐到句末。"""
+    ps = text.rfind('\n', 0, start) + 1
+    pe = text.find('\n', end)
+    if pe < 0:
+        pe = len(text)
+    if pe - ps > OCC_WIN * 2:
+        ps = max(ps, start - OCC_WIN)
+        pe = min(pe, end + OCC_WIN)
+        while ps > 0 and text[ps - 1] not in _SENT_END:
+            ps -= 1
+        while pe < len(text) and text[pe] not in _SENT_END:
+            pe += 1
+        pe = min(len(text), pe + 1)
+    return ps, pe, text[ps:pe].strip()
+
+
+@app.get('/api/characters/occurrences')
+def character_occurrences():
+    """一次扫完全书，返回每个角色的出场次数、涉及章节和若干原文片段。"""
+    chs = db.list_chapters()
+    chars = db.list_characters()
+    stats = {}
+    names = {}
+    for c in chars:
+        stats[c['id']] = {'id': c['id'], 'name': c['name'], 'aliases': c.get('aliases') or [],
+                          'count': 0, 'chapters': [], 'hits': []}
+        names[c['id']] = _char_names(c)   # 名字列表只算一次，章循环里直接用
+    for ch in chs:
+        text = ch.get('content') or ''
+        if not text:
+            continue
+        for c in chars:
+            st = stats[c['id']]
+            n_here = 0
+            for n in names[c['id']]:
+                cnt = text.count(n)
+                if not cnt:
+                    continue
+                n_here += cnt
+                # 片段只留前几处；统计始终按全量算
+                pos = text.find(n)
+                while pos >= 0 and len(st['hits']) < OCC_HIT_LIMIT:
+                    ps, pe, snip = _piece_at(text, pos, pos + len(n))
+                    if snip and not any(h['chapterId'] == ch['id'] and h['start'] == ps
+                                        for h in st['hits']):
+                        st['hits'].append({'chapterId': ch['id'], 'idx': ch['idx'],
+                                           'title': ch['title'], 'start': ps, 'end': pe,
+                                           'snippet': snip, 'name': n})
+                    pos = text.find(n, pos + len(n))
+            if n_here:
+                st['count'] += n_here
+                st['chapters'].append({'id': ch['id'], 'idx': ch['idx'],
+                                       'title': ch['title'], 'count': n_here})
+    # 出场多的排前面，前端直接按这个顺序显示
+    return {'items': sorted(stats.values(), key=lambda x: -x['count']), 'chapters': len(chs)}
+
+
+@app.post('/api/characters/{cid}/describe')
+async def character_describe(cid: str, req: Request):
+    """按选中的原文片段归纳外观。只返回结果不落库：
+    写哪些字段由前端决定，默认只补空字段，不覆盖已经定稿的外观串。"""
+    row = db.get_character_row(cid)
+    if not row:
+        raise HTTPException(404, 'character not found')
+    body = await req.json()
+    texts = [t.strip() for t in (body.get('texts') or []) if (t or '').strip()]
+    if not texts:
+        raise HTTPException(400, '先选一段原文')
+    try:
+        return await llm.describe_character(load_settings()['llm'], row['name'], texts)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+SCAN_SAMPLE_CHAPTERS = 6    # 抽几章给模型看
+SCAN_SAMPLE_CHARS = 3000    # 每章只取开头多少字
+SCAN_MIN_CHAPTER_CHARS = 500  # 再短的基本是封面/目录/说明，不当正文抽样
+# 标题里带这些词的章节也不是正文：感言、请假条、完本后记之类
+_SKIP_TITLE_WORDS = ('感言', '说明', '请假', '目录', '公告', '作品相关', '完本', '后记')
+
+
+def _is_body_chapter(ch):
+    if any(w in (ch.get('title') or '') for w in _SKIP_TITLE_WORDS):
+        return False
+    return len(ch.get('content') or '') >= SCAN_MIN_CHAPTER_CHARS
+
+
+def _scan_samples(chs, k=SCAN_SAMPLE_CHAPTERS):
+    """均匀抽章节：先剔掉封面/感言/请假这类非正文，再在正文里等距取样。
+    等距取到最后一章，避免样本全挤在书的前半段。"""
+    body = [ch for ch in chs if _is_body_chapter(ch)]
+    if not body:
+        body = chs
+    n = len(body)
+    k = max(1, min(k, n))
+    if k == 1:
+        picks = [0]
+    else:
+        # 从第一章到最后一章均匀落点，round 去重后可能略少于 k，没关系
+        picks = sorted({round(i * (n - 1) / (k - 1)) for i in range(k)})
+    return [{'title': body[i]['title'],
+             'text': (body[i].get('content') or '')[:SCAN_SAMPLE_CHARS]} for i in picks]
+
+
+def _count_names_in_book(names, chs):
+    """全书字面计数：名字发现靠抽样，出现次数靠这一步，覆盖全书。"""
+    stats = {n: {'name': n, 'count': 0, 'chapters': []} for n in names}
+    for ch in chs:
+        text = ch.get('content') or ''
+        if not text:
+            continue
+        for n in names:
+            c = text.count(n)
+            if not c:
+                continue
+            stats[n]['count'] += c
+            stats[n]['chapters'].append({'idx': ch['idx'], 'title': ch['title'], 'count': c})
+    return sorted((v for v in stats.values() if v['count']), key=lambda x: -x['count'])
+
+
+@app.post('/api/characters/scan')
+async def characters_scan(req: Request):
+    """抽样几章让模型只输出人名，再到全书正文里做字面计数。
+    名字发现是抽样的（成本极低），出现次数是全书精确的（本地检索）。"""
+    body = await req.json()
+    chs = db.list_chapters()
+    if not chs:
+        raise HTTPException(400, '还没有导入正文')
+    samples = _scan_samples(chs, int(body.get('chapters') or SCAN_SAMPLE_CHAPTERS))
+    if not samples:
+        raise HTTPException(400, '没有取到正文样本')
+
+    st, note = start_extract_log('__scan__')
+    try:
+        names = await llm.scan_names(load_settings()['llm'], samples, progress=note)
+    except Exception as e:
+        note('中断：%s' % e)
+        st['running'] = False
+        raise HTTPException(400, str(e))
+
+    note('开始全书计数：%d 个名字 × %d 章' % (len(names), len(chs)))
+    items = _count_names_in_book(names, chs)
+    note('完成：%d 个名字在正文里出现过' % len(items))
+    st['running'] = False
+    return {'items': items, 'samples': [s['title'] for s in samples]}
 
 
 @app.post('/api/characters/{cid}/ref')
@@ -533,18 +709,19 @@ async def extract_characters():
     except Exception as e:
         raise HTTPException(400, str(e))
 
-    # 保留已有角色的 id 与参考图
+    # 保留已有角色的 id 与参考图；别名是手工维护的，重抽时原样带过来
     existing = {c['name']: c for c in db.list_characters()}
     merged = []
     for c in items:
         old = existing.get(c['name'])
         c['id'] = old['id'] if old else db.new_id('c')
+        c['aliases'] = (old.get('aliases') or []) if old else []
         c['ord'] = len(merged)
         merged.append(c)
     keep = [c for n, c in existing.items() if n not in {x['name'] for x in items}]
     for i, c in enumerate(keep):
         c['ord'] = len(merged) + i
-        merged.append({k: c[k] for k in ('id', 'name', 'role', 'appearance', 'wardrobe',
+        merged.append({k: c[k] for k in ('id', 'name', 'aliases', 'role', 'appearance', 'wardrobe',
                                          'props', 'description', 'promptEn', 'promptZh')})
 
     bid = db.current_book_id()

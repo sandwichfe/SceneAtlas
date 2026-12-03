@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS characters (
   id TEXT PRIMARY KEY,
   book_id TEXT,
   name TEXT,
+  aliases TEXT,
   role TEXT,
   appearance TEXT,
   wardrobe TEXT,
@@ -146,6 +147,9 @@ def init():
         have = {r[1] for r in c.execute('PRAGMA table_info(characters)')}
         if 'prompt_zh' not in have:
             c.execute('ALTER TABLE characters ADD COLUMN prompt_zh TEXT')
+        # 别名：同一个人的其它称呼（"阿奕""林医生"），只用于检索出场位置与频次统计
+        if 'aliases' not in have:
+            c.execute('ALTER TABLE characters ADD COLUMN aliases TEXT')
         # 选段配图：图片与任务都要能挂到 snip 上，和场景二选一
         have = {r[1] for r in c.execute('PRAGMA table_info(images)')}
         if 'snip_id' not in have:
@@ -449,6 +453,64 @@ def update_chapter(cid, **fields):
     return get_chapter(cid)
 
 
+def _find_snippet(text, pos, kw_len, span=34):
+    """截命中处前后各 span 个字符，压成一行，给侧栏搜索结果当预览"""
+    a = max(0, pos - span)
+    b = min(len(text), pos + kw_len + span)
+    s = ' '.join(text[a:b].split())
+    return ('…' if a > 0 else '') + s + ('…' if b < len(text) else '')
+
+
+def search_chapters(q, per_chapter=5, max_chapters=200):
+    """全书正文搜索：SQL LIKE 先粗筛章节，再在 Python 里逐处切片段。
+
+    返回 [{chapterId, idx, title, count, hits:[{offset, snippet}]}]，
+    offset 是该处在整章正文里的字符位置，前端跳转后靠它定位并标亮。
+    """
+    kw = (q or '').strip()
+    res = {'q': kw, 'total': 0, 'chapters': 0, 'truncated': False, 'results': []}
+    if not kw:
+        return res
+    # LIKE 里的 % _ 是通配符，转义掉，搜「50%」这类词才按字面匹配
+    like = '%' + kw.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+    bid = current_book_id()
+    with conn() as c:
+        rows = c.execute(
+            "SELECT id, idx, title, words, content FROM chapters "
+            "WHERE book_id=? AND content LIKE ? ESCAPE '\\' ORDER BY idx",
+            (bid, like),
+        ).fetchall()
+
+    needle = kw.lower()
+    total = 0
+    for r in rows:
+        content = r['content'] or ''
+        low = content.lower()
+        pos, count, hits = 0, 0, []
+        while True:
+            i = low.find(needle, pos)
+            if i < 0:
+                break
+            count += 1
+            if len(hits) < per_chapter:
+                hits.append({'offset': i, 'snippet': _find_snippet(content, i, len(kw))})
+            pos = i + len(needle)
+        if not count:
+            continue
+        total += count
+        res['results'].append({
+            'chapterId': r['id'], 'idx': r['idx'], 'title': r['title'],
+            'words': r['words'], 'count': count, 'hits': hits,
+        })
+
+    if len(res['results']) > max_chapters:
+        res['results'] = res['results'][:max_chapters]
+        res['truncated'] = True
+    res['total'] = total
+    res['chapters'] = len(res['results'])
+    return res
+
+
 # ---------------- scenes ----------------
 
 def scene_out(r):
@@ -592,7 +654,9 @@ def char_out(r):
         v = int(os.path.getmtime(full)) if os.path.exists(full) else 0
         ref_url = '/api/refs/%s?v=%d' % (r['id'], v)
     return {
-        'id': r['id'], 'name': r['name'] or '', 'role': r['role'] or '配角',
+        'id': r['id'], 'name': r['name'] or '',
+        'aliases': _loads(r['aliases'], []) if 'aliases' in r.keys() else [],
+        'role': r['role'] or '配角',
         'appearance': r['appearance'] or '', 'wardrobe': r['wardrobe'] or '',
         'props': _loads(r['props'], []), 'description': r['description'] or '',
         'promptEn': r['prompt_en'] or '', 'promptZh': r['prompt_zh'] or '',
@@ -613,6 +677,7 @@ def put_character(ch):
         exists = c.execute('SELECT 1 FROM characters WHERE id=?', (ch['id'],)).fetchone()
         vals = {
             'name': ch.get('name', ''),
+            'aliases': json.dumps(ch.get('aliases') or [], ensure_ascii=False),
             'role': ch.get('role', '配角'),
             'appearance': ch.get('appearance', ''),
             'wardrobe': ch.get('wardrobe', ''),

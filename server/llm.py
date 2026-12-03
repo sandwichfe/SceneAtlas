@@ -60,6 +60,75 @@ CHAR_USER = """以下是小说开头片段。提取其中出场的人物（含�
 小说片段：
 {{body}}"""
 
+# 角色外观补写：用户在角色卡里挑了几段原文，只根据这几段归纳外观。
+# 和上面的人物抽取不同，这里不允许补全：片段没写到的项留空，
+# 前端按「只补空字段」写回，避免覆盖已经定稿的外观串。
+# 这两段暂不进「设置 · 抽取提示词」：设置页保存时会整体重建 prompts 对象，
+# 没登记的 key 会被一并清掉，等设置页改成动态渲染再放进去。
+CHAR_FILL_SYS = """你是小说人物资料整理员。只能使用给定片段里已有的信息，不许凭空添加。
+输出必须是合法 JSON，不要任何解释文字。"""
+
+CHAR_FILL_USER = """下面是一个角色在原文里的几段描写。归纳出可以直接用于画图的外观设定。
+
+角色名：{{name}}
+
+原文片段：
+{{body}}
+
+输出 JSON：
+{"appearance":"","wardrobe":"","props":[],"description":"","promptEn":"","promptZh":""}
+
+字段要求：
+- 片段里没写到的项一律留空（props 留空数组），不要按常理编造
+- 几段之间说法冲突时，以后出现的为准
+- appearance：年龄感、发型发色、脸型、肤色、身高体型、显著特征
+- wardrobe：服装的款式、颜色、材质
+- props：标志性随身道具
+- description：60-120 字中文，第三人称，把 appearance/wardrobe/props 揉成一段
+- promptZh：45-90 字中文出图串，逗号分隔的外观短语，只写外观、不写动作和场景
+- promptEn：promptZh 对应的英文，40-80 words，短语式
+- 不用"英俊""气质非凡"这类无法转化为画面的词"""
+
+# 人物扫描：只让模型从抽样片段里挑名字，输出极短。
+# 频次不靠模型，拿到名单后在全书正文里做字面计数，覆盖率和精度都靠这一步。
+SCAN_SYS = """你是小说人物识别员。只能使用给定片段里出现的信息，输出合法 JSON，不要任何解释文字。"""
+
+SCAN_USER = """下面是同一本小说不同章节的片段。找出其中出现或被提到的人物名字。
+
+输出 JSON：
+{"names":["名字", ...]}
+
+要求：
+- 只写人名，2-4 字；去掉"先生""小姐""大人""前辈"这类称呼后缀
+- 不要泛称、代词和描述性指代：众人、他、女人、老者、看门汉子、满头霜白的老头 都不算
+- 同一个人的不同叫法只留最完整的一个
+- 片段里没出现过的人不要写；拿不准是不是人名就别写
+- 最多 80 个
+
+片段：
+{{body}}"""
+
+
+async def scan_names(llm, samples, progress=None):
+    """samples: [{'title':..., 'text':...}]，返回去重后的人名列表。"""
+    body = '\n\n'.join('【%s】\n%s' % (s.get('title') or '', s.get('text') or '') for s in samples)
+    _note(progress, '扫描 %d 段样本，共 %d 字' % (len(samples), len(body)))
+    content = await chat(llm, [
+        {'role': 'system', 'content': SCAN_SYS},
+        {'role': 'user', 'content': _fill(SCAN_USER, '人物扫描', body=body)},
+    ], temperature=0.1)
+    data = parse_loose(content)
+    raw = data.get('names') if isinstance(data, dict) else data
+    out = []
+    for n in (raw or []):
+        n = str(n or '').strip()
+        # 描述性指代（"满头霜雪的老头"）含"的"，直接扔掉
+        if 2 <= len(n) <= 5 and '的' not in n and n not in out:
+            out.append(n)
+    _note(progress, '模型给出 %d 个候选名字' % len(out))
+    return out
+
+
 SCENE_SYS = """你是小说分镜师。把一章正文切成连贯的镜头，输出合法 JSON，不要任何解释。
 每个镜头的主体都是"人"：谁在做什么、和谁互动。地点与时间只是背景，不要写成没人物的空景。
 正文每行开头的 [n] 是行号，不是正文内容。
@@ -492,6 +561,31 @@ async def extract_characters(llm, sample_text):
             'promptZh': c.get('promptZh') or '',
         })
     return out
+
+
+async def describe_character(llm, name, texts):
+    """按用户选中的原文片段归纳外观。只返回结果，写不写库由前端决定。"""
+    body = '\n---\n'.join(texts)
+    content = await chat(llm, [
+        {'role': 'system', 'content': CHAR_FILL_SYS},
+        {'role': 'user', 'content': _fill(CHAR_FILL_USER, '角色外观补写', name=name, body=body)},
+    ], temperature=0.2)
+    data = parse_loose(content)
+    if not isinstance(data, dict):
+        raise LLMError('模型返回的不是 JSON 对象')
+
+    def _s(key):
+        return str(data.get(key) or '').strip()
+
+    props = data.get('props')
+    return {
+        'appearance': _s('appearance'),
+        'wardrobe': _s('wardrobe'),
+        'props': [str(p).strip() for p in props if str(p).strip()] if isinstance(props, list) else [],
+        'description': _s('description'),
+        'promptEn': _s('promptEn'),
+        'promptZh': _s('promptZh'),
+    }
 
 
 # ---------------- 出图串补写 ----------------

@@ -42,6 +42,12 @@ const Store = (() => {
       return call('/api/chapters/' + id);
     },
 
+    // 全书正文搜索：后端切片，回「命中哪一章 + 哪几段」，正文不必整本拉到前端
+    search(q, perChapter) {
+      return call('/api/search?q=' + encodeURIComponent(q || '')
+        + (perChapter ? '&perChapter=' + perChapter : ''));
+    },
+
     get(s, id) {
       if (s === 'images') return call('/api/images/' + id);
       if (s === 'scenes') return call('/api/scenes/' + id);

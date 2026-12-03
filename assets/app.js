@@ -14,10 +14,17 @@ const APP = {
   boardChId: null, // 右侧上一次渲染的是哪一章：换章时把滚动条拉回顶部
   curScene: null,
   snips: [],       // 当前章节的「原文选段配图」，和分镜 scenes 是两套
+  findTarget: null, // 从搜索结果跳转后，正文里要标亮并滚到的关键词与位置
   urlCache: new Map(),
   latestImg: new Map(),
   busy: false,
   lang: 'en',   // 最终提示词用英文还是中文（中英出图串都存着，只影响拼装与展示）
+  charOcc: new Map(),   // 角色出场索引：id -> {count, chapters, hits}
+  charSort: 'ord',      // 角色卡排序：ord=按库里顺序，occ=按出场次数
+  charUnknownAll: false, // 「未建卡的人物」是否展开全部
+  charScan: [],         // 全书扫描到的人物：[{name, count, chapters}]
+  charScanSamples: [],  // 扫描用了哪几章，显示给用户看样本范围
+  charScanMin: 2,       // 扫描结果默认只显示出现 >= N 次的
 };
 
 const $ = s => document.querySelector(s);
@@ -101,6 +108,11 @@ async function loadBookData() {
   restoreChapter();
   APP.curScene = null;
   APP.urlCache.clear();
+  APP.findTarget = null;   // 换了作品，上一本书的搜索落点作废
+  // 角色相关的内存缓存也跟着书走：不清的话，上一本书的扫描结果会显示在新书里，还能一键建卡
+  APP.charOcc = new Map();
+  APP.charScan = [];
+  APP.charScanSamples = [];
   APP.meta = { title: APP.book ? APP.book.title : (APP.meta.title || '') };
   $('#projTitle').value = APP.meta.title || '';
   warmChapterText();
@@ -245,6 +257,111 @@ function jumpChapter(delta) {
   if (t) gotoChapter(t);
 }
 
+/* ============ 全书搜索（顶栏弹框：输入 + 结果列表 + 跳转正文标亮） ============ */
+let searchSeq = 0;      // 打字快 / 关了弹框时用来丢弃过期的返回结果
+let searchTimer = null;
+
+function openSearch() {
+  if (!APP.chapters.length) { toast('先导入小说', 'err'); return; }
+  const box = openModal('全书搜索', `
+    <div class="search-bar">
+      <input id="searchInput" type="text" placeholder="全书搜人名、地点、句子…" autocomplete="off">
+    </div>
+    <div id="searchResults" class="search-results">
+      <div class="sr-tip">输入关键词，在整本小说的正文里找。</div>
+    </div>
+  `, [{ text: '关闭', act: closeModal }], 'wide');
+  const inp = box.querySelector('#searchInput');
+  const host = box.querySelector('#searchResults');
+  inp.oninput = () => onSearchInput(inp.value, host);
+  inp.focus();
+}
+
+function onSearchInput(v, host) {
+  const q = (v || '').trim();
+  clearTimeout(searchTimer);
+  const seq = ++searchSeq;   // 每次输入作废上一轮请求
+  if (!q) {
+    host.innerHTML = '<div class="sr-tip">输入关键词，在整本小说的正文里找。</div>';
+    return;
+  }
+  host.innerHTML = `<div class="sr-tip">正在全书里找「${esc(q)}」…</div>`;
+  // 输入停顿 260ms 再打后端，边打字边发请求会把本地服务刷满
+  searchTimer = setTimeout(async () => {
+    let data;
+    try {
+      data = await Store.search(q);
+    } catch (e) {
+      data = { results: [], total: 0, error: e.message };
+    }
+    if (seq !== searchSeq) return;
+    renderSearchResults(host, q, data);
+  }, 260);
+}
+
+/* 片段里把关键词包成 <b>：先按命中位置切开再逐段转义，避免转义后再匹配错位 */
+function markSnippet(s, q) {
+  const text = String(s == null ? '' : s);
+  const needle = String(q || '').toLowerCase();
+  if (!needle) return esc(text);
+  const low = text.toLowerCase();
+  let out = '', pos = 0, i = low.indexOf(needle);
+  if (i < 0) return esc(text);
+  while (i >= 0) {
+    out += esc(text.slice(pos, i)) + '<b>' + esc(text.slice(i, i + needle.length)) + '</b>';
+    pos = i + needle.length;
+    i = low.indexOf(needle, pos);
+  }
+  return out + esc(text.slice(pos));
+}
+
+function renderSearchResults(host, q, d) {
+  const results = d.results || [];
+  if (d.error) {
+    host.innerHTML = `<div class="sr-tip">${esc(d.error)}</div>`;
+    return;
+  }
+  if (!results.length) {
+    host.innerHTML = `<div class="sr-tip">全书里没找到「${esc(q)}」，换个词试试。</div>`;
+    return;
+  }
+  const sum = `${results.length} 章命中 · ${d.total || 0} 处`
+    + (d.truncated ? `（命中章节太多，只列前 ${results.length} 章）` : '');
+  host.innerHTML = `<div class="sr-tip">${sum}</div>` + results.map((r, i) => {
+    const hits = r.hits || [];
+    const btns = hits.map(h => `
+      <button class="sr-hit" data-i="${i}" data-off="${h.offset}">${markSnippet(h.snippet, q)}</button>`).join('');
+    const more = r.count > hits.length
+      ? `<div class="sr-tip">另有 ${r.count - hits.length} 处，点上面任意一条进去看原文</div>` : '';
+    // 当前正在读的那章给个淡色标记，方便对照
+    const on = APP.curChapter && APP.curChapter.id === r.chapterId ? ' on' : '';
+    return `<div class="sr-ch${on}">
+      <div class="sr-head"><span class="sr-title">${esc(r.title)}</span><span class="sr-count">${r.count} 处</span></div>
+      ${btns}${more}</div>`;
+  }).join('');
+
+  host.querySelectorAll('.sr-hit').forEach(btn => {
+    btn.onclick = () => {
+      const r = results[+btn.dataset.i];
+      closeModal();   // 先收弹框，正文才露得出来
+      gotoSearchHit(r, +btn.dataset.off, q);
+    };
+  });
+}
+
+/* 点搜索结果：跳到那一章 → 切到原文视图 → 把命中的关键词标出来并滚到位 */
+function gotoSearchHit(r, offset, q) {
+  const ch = APP.chapters.find(c => c.id === r.chapterId);
+  if (!ch) { toast('这一章已经不在了，重新搜索一次', 'err'); return; }
+  APP.curChapter = ch;
+  APP.curScene = null;
+  APP.view = 'text';   // 命中处要看得见，强制切到原文视图
+  APP.findTarget = { q, offset };
+  rememberChapter();
+  render();
+  closeDrawer();
+}
+
 /* 右侧现在该显示什么：手动切过就听用户的，否则有分镜看分镜、没分镜铺原文 */
 function boardViewOf(hasScenes) {
   if (APP.view === 'text') return 'text';
@@ -367,6 +484,7 @@ async function renderBoardText(host, ch, ss, seq) {
       <div class="br-body" data-s="0">${esc(text)}</div>`;
     host.innerHTML = '';
     host.appendChild(view);
+    applyFindHighlight(host);
     return;
   }
 
@@ -385,6 +503,57 @@ async function renderBoardText(host, ch, ss, seq) {
   host.innerHTML = '';
   host.appendChild(wrap);
   renderReader(wrap, ch, ss, data);
+  applyFindHighlight(host);
+}
+
+/* 搜索跳转后的落点：在已渲染的原文里把关键词包成 <mark class="find">，
+   再滚到离点击那处最近的一处（同一章里同一个词可能命中很多次） */
+function applyFindHighlight(host) {
+  const t = APP.findTarget;
+  if (!t || !t.q) return;
+  APP.findTarget = null;   // 只生效一次，后续重绘不再跳
+  const root = host.querySelector('.br-body') || host.querySelector('.reader-orig');
+  if (!root) return;
+
+  const needle = t.q.toLowerCase();
+  const nodes = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+
+  const found = [];
+  let base = 0;   // 累计字符数，把命中位置换算成整章偏移
+  nodes.forEach(node => {
+    const text = node.nodeValue || '';
+    const low = text.toLowerCase();
+    let i = low.indexOf(needle);
+    if (i < 0) { base += text.length; return; }
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    while (i >= 0) {
+      if (i > last) frag.appendChild(document.createTextNode(text.slice(last, i)));
+      const mk = el('mark', 'find', esc(text.slice(i, i + needle.length)));
+      frag.appendChild(mk);
+      found.push({ el: mk, offset: base + i });
+      last = i + needle.length;
+      i = low.indexOf(needle, last);
+    }
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    if (node.parentNode) node.parentNode.replaceChild(frag, node);
+    base += text.length;
+  });
+  if (!found.length) return;
+
+  let pick = found[0];
+  if (t.offset != null) {
+    let best = Infinity;
+    found.forEach(f => {
+      const d = Math.abs(f.offset - t.offset);
+      if (d < best) { best = d; pick = f; }
+    });
+  }
+  pick.el.classList.add('on');
+  // 等一帧再滚：原文对照视图自己也会把第一个锚点滚进视野，这里后发制人
+  requestAnimationFrame(() => pick.el.scrollIntoView({ block: 'center' }));
 }
 
 async function hydrateThumb(scene, holder) {
@@ -1053,32 +1222,64 @@ async function generateChapter() {
 function openCharacters() {
   const m = openModal('角色库', '', [
     { text: '关闭', act: closeModal },
+    { text: '扫描全书人物', act: () => scanChars(m) },
     { text: '从正文自动抽取', primary: true, act: () => autoChars(m) },
   ], 'wide');
 
   const body = m.querySelector('.modal-body');
   body.innerHTML = `
-    <div class="note">角色卡是跨图一致性的核心。<b>外观串会原样拼进每一条提示词</b>：顶栏切到 EN 用英文串，切到「中文」用中文串，两份都留着互不覆盖。所以定稿后就别再改。参考图用于 ComfyUI 的图生图 / IPAdapter，前提是 workflow 里有 <code>{{ref_image}}</code> 占位符。</div>
+    <div class="note">角色卡是跨图一致性的核心。<b>外观串会原样拼进每一条提示词</b>：顶栏切到 EN 用英文串，切到「中文」用中文串，两份都留着互不覆盖。所以定稿后就别再改。参考图用于 ComfyUI 的图生图 / IPAdapter，前提是 workflow 里有 <code>{{ref_image}}</code> 占位符。<br>外观串不知道怎么写就点「补齐外观」：按全书检索这个人的出场段落，挑几段最像的，让 AI 照着写——<b>已经填好的格子不会被覆盖</b>。</div>
     <div id="charList"></div>
   `;
   renderCharList(m);
+  loadOccurrences(m);   // 出场次数来自全书本地检索，跟着角色库一起刷新
 }
 
 function renderCharList(m) {
   const list = m.querySelector('#charList');
   list.innerHTML = '';
-  if (!APP.characters.length) {
-    list.innerHTML = '<div class="note">还没有角色。点右下角「从正文自动抽取」，或手动新增。</div>';
+
+  // 全书扫描到的人物（抽样发现 + 全书计数）：覆盖面比场景那批广，放最上面
+  renderScanBlock(m, list);
+  // 场景里出现过、角色卡还没建的人物：点一下就建卡并直接进补外观
+  renderUnknownChars(m, list);
+
+  if (APP.characters.length) {
+    const bar = el('div', 'char-bar');
+    bar.innerHTML = `<span>角色卡 ${APP.characters.length} 张</span>
+      <label>排序
+        <select id="charSort">
+          <option value="ord"${APP.charSort === 'occ' ? '' : ' selected'}>默认</option>
+          <option value="occ"${APP.charSort === 'occ' ? ' selected' : ''}>按出场次数</option>
+        </select>
+      </label>`;
+    bar.querySelector('#charSort').onchange = e => {
+      APP.charSort = e.target.value;
+      renderCharList(m);
+      // 刚打开还没统计完就切过来，顺序算不出来，等结果回来再重排一次
+      if (APP.charSort === 'occ' && !APP.charOcc.size) {
+        loadOccurrences(m).then(() => { if (APP.charSort === 'occ') renderCharList(m); });
+      }
+    };
+    list.appendChild(bar);
+  } else {
+    list.appendChild(el('div', 'note', APP.scenes.length
+      ? '还没有角色卡。上面列出来的是场景里出现过的人物，点一下就能建卡；也可以点「从正文自动抽取」，或手动新增。'
+      : '还没有角色卡。先抽场景，场景里的人物会自动按出场次数列出来；也可以点「从正文自动抽取」，或手动新增。'));
     const add = el('button', 'btn sm', '手动新增角色');
     add.onclick = addChar;
     list.appendChild(add);
     return;
   }
-  APP.characters.forEach(c => {
+
+  let aliasTimer = null;   // 别名改完再重算出场，别每敲一个字就扫一遍全书
+  const rows = APP.characters.slice();
+  if (APP.charSort === 'occ') rows.sort((a, b) => occCount(b) - occCount(a));
+  rows.forEach(c => {
     const row = el('div', 'char-row');
     row.innerHTML = `
       <div class="cr-left">
-        <div class="char-ref" data-ref>${c.hasRef ? '<img>' : '点击上传<br>参考图'}</div>
+        <div class="char-ref" data-ref>${c.hasRef ? '<img>' : '点击选<br>参考图'}</div>
         <button class="mini-btn cr-clear" data-clear>清除</button>
       </div>
       <div class="cr-main">
@@ -1089,6 +1290,12 @@ function renderCharList(m) {
           </select>
           <button class="mini-btn cr-del" data-del>删除</button>
         </div>
+        <div class="cr-meta">
+          <button class="mini-btn cr-occ" data-occ="${c.id}" title="点开挑原文片段，让 AI 照着写外观">统计中…</button>
+          <button class="mini-btn" data-fill>补齐外观</button>
+        </div>
+        <input class="cr-alias" data-f="aliases" value="${esc((c.aliases || []).join('、'))}"
+          placeholder="别名：其它叫法，顿号或逗号隔开（一起参与出场统计）">
         <textarea data-f="description" rows="2" placeholder="中文外观描述（给人看）">${esc(c.description)}</textarea>
         <textarea class="cr-en" data-f="promptEn" rows="2" placeholder="英文外观串（EN 模式拼进提示词）">${esc(c.promptEn)}</textarea>
         <textarea class="cr-zh" data-f="promptZh" rows="2" placeholder="中文外观串（中文模式拼进提示词）">${esc(c.promptZh)}</textarea>
@@ -1097,10 +1304,27 @@ function renderCharList(m) {
 
     row.querySelectorAll('input,textarea,select').forEach(inp => {
       inp.oninput = inp.onchange = async () => {
+        // 别名存数组，其它字段存字符串
+        if (inp.dataset.f === 'aliases') {
+          c.aliases = splitAliases(inp.value);
+          await Store.put('characters', c);
+          if (aliasTimer) clearTimeout(aliasTimer);
+          aliasTimer = setTimeout(() => loadOccurrences(m), 700);
+          return;
+        }
         c[inp.dataset.f] = inp.value;
         await Store.put('characters', c);
+        // 改了名字，出场统计也得跟着重算，否则次数对不上
+        if (inp.dataset.f === 'name') {
+          if (aliasTimer) clearTimeout(aliasTimer);
+          aliasTimer = setTimeout(() => loadOccurrences(m), 700);
+        }
       };
     });
+
+    // 出场统计和「补齐外观」是同一个入口：都先让人挑原文片段
+    row.querySelector('[data-occ]').onclick = () => openCharOccurrences(c);
+    row.querySelector('[data-fill]').onclick = () => openCharOccurrences(c);
 
     const refBox = row.querySelector('[data-ref]');
     if (c.hasRef && c.refUrl) {
@@ -1108,25 +1332,7 @@ function renderCharList(m) {
       im.src = c.refUrl;
       im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
     }
-    refBox.onclick = () => {
-      const fi = document.createElement('input');
-      fi.type = 'file'; fi.accept = 'image/*';
-      fi.onchange = () => {
-        const f = fi.files[0];
-        if (!f) return;
-        const r = new FileReader();
-        r.onload = async () => {
-          try {
-            await API.uploadCharRef(c.id, new Blob([r.result], { type: f.type }));
-            await reloadChars();
-            renderCharList(m);
-            render();
-          } catch (e) { toast(e.message, 'err'); }
-        };
-        r.readAsArrayBuffer(f);
-      };
-      fi.click();
-    };
+    refBox.onclick = () => openRefSource(c, m);
     row.querySelector('[data-clear]').onclick = async () => {
       try {
         await API.clearCharRef(c.id);
@@ -1139,6 +1345,7 @@ function renderCharList(m) {
       if (!confirm('删除角色「' + c.name + '」？')) return;
       try {
         await Store.del('characters', c.id);
+        APP.charOcc.delete(c.id);   // 统计里也一起摘掉，省得再扫一遍全书
         await reloadChars();
         renderCharList(m);
         render();
@@ -1150,15 +1357,16 @@ function renderCharList(m) {
   add.onclick = addChar;
   list.appendChild(add);
   list.appendChild(el('div', '', '<div style="height:1px"></div>'));
+  paintOcc(m);   // 已经有统计结果就直接刷上，不用等下一次请求
 }
 
 async function addChar() {
-  const c = { id: uid('c'), name: '新角色', role: '配角', appearance: '', wardrobe: '', props: [], description: '', promptEn: '', promptZh: '' };
+  const c = { id: uid('c'), name: '新角色', aliases: [], role: '配角', appearance: '', wardrobe: '', props: [], description: '', promptEn: '', promptZh: '' };
   try {
     const saved = await Store.put('characters', c);
     await reloadChars();
     const m = $('.modal');
-    if (m) renderCharList(m);
+    if (m) { renderCharList(m); loadOccurrences(m); }   // 新角色还没统计过，补一次
     render();
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -1173,6 +1381,7 @@ async function autoChars(m) {
     const list = await API.extractCharacters();
     APP.characters = list;
     renderCharList(m);
+    loadOccurrences(m);   // 角色名单变了，出场统计要重算
     render();
     toast(`抽到 ${list.length} 个角色`, 'ok');
   } catch (e) {
@@ -1180,6 +1389,383 @@ async function autoChars(m) {
   } finally {
     btn.textContent = old; btn.disabled = false;
   }
+}
+
+/* ============ 角色出场索引 / 补齐外观 ============ */
+// 全程本地检索：后端扫一遍全书正文，回每个名字的出现次数、章节和若干原文片段。
+// 前端只刷新徽标、不重绘列表，否则用户正在敲的输入框会丢焦点。
+
+let occSeq = 0;
+
+/* ---- 未建卡的人物：直接数场景里的 characters，不调模型 ---- */
+// 抽场景时模型已经消解过代词、统一了称呼，比按字面搜正文准。
+// 泛称和代词偶尔也会被写进 characters，统计前先剔掉。
+const NOT_A_NAME = new Set([
+  '众人', '所有人', '大家', '旁白', '人群', '路人', '对方', '有人', '其他人', '两人', '三人',
+  '他', '她', '它', '我', '你', '他们', '她们', '我们', '你们', '那人', '这人',
+  '男人', '女人', '少年', '少女', '老人', '孩子', '小孩', '病人', '医生', '护士', '警察',
+  '士兵', '服务员', '店员', '老板', '司机', '保镖', '保姆', '同事', '下属', '客人',
+  '学生', '老师', '管家', '仆人', '群众', '观众', '行人',
+]);
+
+// 描述性指代的典型结尾：「看门汉子」「中年妇人」「外乡人」
+const DESC_TAIL = /(汉子|妇人|老头|老者|老人|男孩|女孩|男子|女子|年轻人|中年人|少年|少女|姑娘|大汉|外乡人|黑衣人|白衣人)$/;
+
+function isCharName(n) {
+  if (!n || n.length < 2 || n.length > 5) return false;   // 人名一般 2-4 字，超过 5 字基本是描述
+  if (NOT_A_NAME.has(n) || n.includes('的')) return false;
+  if (DESC_TAIL.test(n)) return false;
+  return /[\u4e00-\u9fa5A-Za-z]/.test(n);   // 至少得有个字，纯数字/标点不算
+}
+
+/* 所有场景里出现过的名字，按次数降序：[[名字, 次数], ...] */
+function sceneCharCounts() {
+  const map = new Map();
+  APP.scenes.forEach(s => (s.characters || []).forEach(raw => {
+    const n = String(raw || '').trim();
+    if (!isCharName(n)) return;
+    map.set(n, (map.get(n) || 0) + 1);
+  }));
+  return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
+}
+
+/* 用出场频次推档位：以最常出现的那个人为基准，比模型瞎猜稳 */
+function suggestRole(count, max) {
+  if (!max || !count) return '次要';
+  const r = count / max;
+  if (r >= 0.4) return '主角';
+  if (r >= 0.12) return '配角';
+  return '次要';
+}
+
+function occCount(c) {
+  const st = APP.charOcc.get(c.id);
+  return st ? st.count : 0;
+}
+
+function renderUnknownChars(m, list) {
+  const cands = sceneCharCounts();
+  if (!cands.length) return;
+  // 名字或别名已经在卡片里的人不算
+  const known = n => APP.characters.some(c => c.name === n || (c.aliases || []).includes(n));
+  const todo = cands.filter(([n]) => !known(n));
+  if (!todo.length) return;
+
+  const SHOW = 8;
+  const max = cands[0][1];
+  const shown = todo.slice(0, APP.charUnknownAll ? todo.length : SHOW);
+  const box = el('div', 'char-suggest');
+  box.innerHTML = `
+    <div class="cs-head">场景里还有 <b>${todo.length}</b> 个人物没建卡<span class="cs-tip">按出场次数排，点一下就建卡并进补外观</span></div>
+    <div class="cs-list">${shown.map(([n, k]) => `
+      <button class="cs-item" data-name="${esc(n)}" data-num="${k}">
+        <span class="cs-name">${esc(n)}</span>
+        <span class="cs-num">${k} 次 · 建议${suggestRole(k, max)}</span>
+      </button>`).join('')}</div>
+    ${todo.length > SHOW ? `<button class="mini-btn cs-more" data-more>${APP.charUnknownAll ? '收起' : '展开全部 ' + todo.length + ' 个'}</button>` : ''}`;
+  list.appendChild(box);
+
+  box.querySelectorAll('.cs-item').forEach(btn => {
+    btn.onclick = () => addCharFromScene(btn.dataset.name, +btn.dataset.num || 0, m);
+  });
+  const more = box.querySelector('[data-more]');
+  if (more) more.onclick = () => { APP.charUnknownAll = !APP.charUnknownAll; renderCharList(m); };
+}
+
+/* ---- 全书人物扫描 ---- */
+// 名字发现是抽样的（几段正文，一次小请求），出现次数是后端在全书正文里数的。
+// 所以后段才登场的角色可能第一轮漏掉，但次数一旦出现就是全书的真实值。
+
+async function scanChars(m) {
+  if (!APP.chapters.length) { toast('先导入正文', 'err'); return; }
+  if (!APP.settings.llm.hasKey) { toast('还没配置 AI 接口', 'err'); openSettings(); return; }
+  const btn = Array.from(m.querySelectorAll('.modal-foot .btn'))
+    .find(b => b.textContent === '扫描全书人物');
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '扫描中…'; }
+  const log = watchExtractLog('__scan__', '扫描全书人物');
+  try {
+    const res = await API.scanCharacters();
+    APP.charScan = res.items || [];
+    APP.charScanSamples = res.samples || [];
+    renderCharList(m);
+    toast(`扫到 ${APP.charScan.length} 个人物`, 'ok');
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    await log.stop();
+    if (btn) { btn.disabled = false; btn.textContent = old; }
+  }
+}
+
+/* 扫描结果：按全书出现次数排，默认只显示 >= 2 次的 */
+function renderScanBlock(m, list) {
+  const items = APP.charScan || [];
+  if (!items.length) return;
+  const known = n => APP.characters.some(c => c.name === n || (c.aliases || []).includes(n));
+  const todo = items.filter(it => !known(it.name));
+  if (!todo.length) return;
+
+  const max = items[0].count || 1;
+  const min = APP.charScanMin;
+  const shown = todo.filter(it => it.count >= min);
+  const hidden = todo.length - shown.length;
+  const box = el('div', 'char-suggest scan');
+  box.innerHTML = `
+    <div class="cs-head">全书扫描到 <b>${todo.length}</b> 个人物没建卡
+      <span class="cs-tip">样本 ${APP.charScanSamples.length} 章 · 次数按全书正文统计</span>
+      <label class="cs-min">只看
+        <select id="scanMin">
+          ${[1, 2, 5, 10].map(v => `<option value="${v}"${v === min ? ' selected' : ''}>≥${v} 次</option>`).join('')}
+        </select>
+      </label>
+    </div>
+    <div class="cs-list">${shown.map(it => `
+      <button class="cs-item" data-name="${esc(it.name)}" data-num="${it.count}">
+        <span class="cs-name">${esc(it.name)}</span>
+        <span class="cs-num">${it.count} 次 · 建议${suggestRole(it.count, max)}</span>
+      </button>`).join('') || '<span class="cs-num">没有满足次数的人物，把阈值调低试试</span>'}</div>
+    ${hidden > 0 ? `<div class="cs-num" style="margin-top:6px">还有 ${hidden} 个低于 ${min} 次，没显示</div>` : ''}`;
+  list.appendChild(box);
+
+  box.querySelectorAll('.cs-item').forEach(btn => {
+    btn.onclick = () => addCharFromScene(btn.dataset.name, +btn.dataset.num || 0, m, max);
+  });
+  box.querySelector('#scanMin').onchange = e => {
+    APP.charScanMin = +e.target.value || 1;
+    renderCharList(m);
+  };
+}
+
+/* 一键建卡：只填名字和建议档位，外观留空，接着就让人挑原文去补 */
+async function addCharFromScene(name, count, m, max) {
+  const top = max || (sceneCharCounts()[0] || [null, 0])[1];   // 档位按来源里的最高频算
+  const c = {
+    id: uid('c'), name, aliases: [], role: suggestRole(count, top),
+    appearance: '', wardrobe: '', props: [], description: '', promptEn: '', promptZh: '',
+  };
+  try {
+    await Store.put('characters', c);
+    await reloadChars();
+    renderCharList(m);
+    await loadOccurrences(m);   // 建完立刻能挑片段，不用等下一次刷新
+    const fresh = APP.characters.find(x => x.id === c.id);
+    if (fresh) openCharOccurrences(fresh);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function loadOccurrences(m) {
+  const seq = ++occSeq;
+  try {
+    const res = await API.charOccurrences();
+    if (seq !== occSeq) return;   // 又有更新的一次在跑，这次结果作废
+    APP.charOcc = new Map((res.items || []).map(it => [it.id, it]));
+    paintOcc(m);
+  } catch (e) {
+    if (seq !== occSeq) return;
+    m.querySelectorAll('[data-occ]').forEach(n => { n.textContent = '出场统计失败'; });
+  }
+}
+
+function paintOcc(m) {
+  m.querySelectorAll('[data-occ]').forEach(node => {
+    const st = APP.charOcc.get(node.dataset.occ);
+    if (!st) { node.textContent = '统计中…'; return; }
+    node.textContent = st.count ? `出现 ${st.count} 次 · ${st.chapters.length} 章` : '正文里没找到';
+    node.classList.toggle('off', !st.count);
+  });
+}
+
+/* 别名用逗号、顿号、分号、空格隔开都认 */
+function splitAliases(v) {
+  return (v || '').split(/[,，、;；\s]+/).map(s => s.trim()).filter(Boolean);
+}
+
+/* 挑原文片段：默认勾第一次出场那段，通常正面描写最全 */
+function openCharOccurrences(c) {
+  const st = APP.charOcc.get(c.id);
+  if (!st) { toast('还在统计出场，稍等一下再点', 'err'); return; }
+  if (!st.count) { toast('正文里没搜到这个名字，先把别名补上再试', 'err'); return; }
+  const hits = st.hits || [];
+  openModal(`出场 · ${st.name}`, `
+    <div class="note">全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。挑 1~3 段最能说明长相的原文（第一次出场通常最全），AI 只按选中的段落写外观。</div>
+    <div class="occ-list">${hits.map((h, i) => `
+      <label class="occ-item">
+        <input type="checkbox" value="${i}" ${i === 0 ? 'checked' : ''}>
+        <div class="occ-body">
+          <div class="occ-ch">${esc(h.title)}${h.name !== st.name ? ' · 以「' + esc(h.name) + '」出现' : ''}</div>
+          <div class="occ-txt">${esc(h.snippet)}</div>
+        </div>
+      </label>`).join('') || '<div class="note">正文里没取到片段，换个别名再试</div>'}
+    </div>`, [
+    { text: '取消', act: closeModal },
+    { text: '让 AI 写外观', primary: true, act: box => {
+      const picked = Array.from(box.querySelectorAll('.occ-list input:checked'))
+        .map(x => hits[+x.value]).filter(Boolean);
+      if (!picked.length) { toast('先勾选至少一段原文', 'err'); return; }
+      if (picked.length > 4) { toast('最多选 4 段，段落太多容易揉成四不像', 'err'); return; }
+      closeModal();
+      openCharDescribe(c, picked);
+    } },
+  ], 'wide');
+}
+
+// 外观六项：顺序就是弹窗里的顺序
+const CHAR_FILL_FIELDS = [
+  ['appearance', '外观特征', 2],
+  ['wardrobe', '常穿服装', 2],
+  ['props', '随身道具', 1],
+  ['description', '中文描述', 3],
+  ['promptZh', '中文出图串', 3],
+  ['promptEn', '英文出图串', 3],
+];
+
+function fieldVal(res, k) {
+  return k === 'props' ? (res.props || []).join('、') : (res[k] || '');
+}
+
+async function openCharDescribe(c, picked) {
+  const texts = picked.map(p => p.snippet);
+  const m = openModal(`AI 写的外观 · ${c.name}`,
+    `<div class="note">正在读选中的 ${picked.length} 段原文，归纳外观…</div>`, [
+      { text: '取消', act: closeModal },
+      { text: '写入空字段', primary: true, act: box => applyCharDescribe(c, box) },
+    ], 'wide');
+  const btn = m.querySelector('.modal-foot .btn.primary');
+  btn.disabled = true;
+  try {
+    const res = await API.describeCharacter(c.id, texts);
+    m.querySelector('.modal-body').innerHTML = `
+      <div class="note">原文没写到的项会留空。<b>只填空着的格子，已经定稿的字段不动</b>；写入之前可以随便改。</div>
+      <div class="occ-picked">${picked.map(p => `<div class="occ-txt">${esc(p.snippet)}</div>`).join('')}</div>
+      ${CHAR_FILL_FIELDS.map(([k, label, rows]) => {
+        const has = k === 'props' ? (c.props || []).length > 0 : !!String(c[k] || '').trim();
+        return `<div class="mfield"><label>${label}${has ? '<span class="lab-hint">已有内容，不会覆盖</span>' : ''}</label>
+          <textarea data-k="${k}" rows="${rows}">${esc(fieldVal(res, k))}</textarea></div>`;
+      }).join('')}`;
+    btn.disabled = false;
+  } catch (e) {
+    m.querySelector('.modal-body').innerHTML = `<div class="note err">${esc(e.message)}</div>`;
+    btn.remove();   // 没内容可写，主按钮撤掉，免得点了没反应
+    toast(e.message, 'err');
+  }
+}
+
+/* 只补空字段：已有内容的格子一律跳过，宁可少写也不覆盖定稿 */
+async function applyCharDescribe(c, box) {
+  const filled = [];
+  CHAR_FILL_FIELDS.forEach(([k]) => {
+    const ta = box.querySelector('[data-k="' + k + '"]');
+    const v = ta ? ta.value.trim() : '';
+    if (!v) return;
+    if (k === 'props') {
+      if ((c.props || []).length) return;
+      c.props = splitAliases(v);
+    } else {
+      if (String(c[k] || '').trim()) return;
+      c[k] = v;
+    }
+    filled.push(k);
+  });
+  if (!filled.length) { closeModal(); toast('这几格都已经有内容了，没有覆盖', 'ok'); return; }
+  try {
+    await Store.put('characters', c);
+    await reloadChars();
+    // 底下那个角色库弹窗要跟着刷新（本弹窗还在栈顶）
+    const listModal = document.querySelector('#modalRoot .modal');
+    if (listModal) renderCharList(listModal);
+    render();
+    closeModal();
+    toast(`写入了 ${filled.length} 项`, 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+/* 参考图：本地文件 / 从出过的图里挑，最后都走同一个写库接口 */
+function openRefSource(c, listModal) {
+  const m = openModal('参考图 · ' + c.name, `
+    <div class="note">参考图会喂给 ComfyUI 的图生图 / IPAdapter。挑一张<b>能看清长相</b>的图，别用大特写或者糊的。</div>
+    <div class="ref-src">
+      <button class="mini-btn" data-up>上传本地图片</button>
+      <button class="mini-btn" data-pick>从已有图里挑</button>
+    </div>`, [{ text: '取消', act: closeModal }]);
+  m.querySelector('[data-up]').onclick = () => { closeModal(); pickRefFile(c, listModal); };
+  m.querySelector('[data-pick]').onclick = () => { closeModal(); openRefPicker(c, listModal); };
+}
+
+function pickRefFile(c, listModal) {
+  const fi = document.createElement('input');
+  fi.type = 'file'; fi.accept = 'image/*';
+  fi.onchange = () => {
+    const f = fi.files[0];
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = async () => {
+      try {
+        await API.uploadCharRef(c.id, new Blob([r.result], { type: f.type }));
+        await reloadChars();
+        if (listModal) renderCharList(listModal);
+        render();
+        toast('参考图已更新', 'ok');
+      } catch (e) { toast(e.message, 'err'); }
+    };
+    r.readAsArrayBuffer(f);
+  };
+  fi.click();
+}
+
+const REF_PICK_PAGE = 48;   // 一次铺多少张，整本书的图可能好几百，别一次全渲染
+
+async function openRefPicker(c, listModal) {
+  const m = openModal('从已有图里挑 · ' + c.name, '<div class="note">读取图片…</div>', [
+    { text: '取消', act: closeModal },
+  ], 'wide');
+  const body = m.querySelector('.modal-body');
+  let imgs = [];
+  try {
+    imgs = (await API.images()) || [];
+  } catch (e) {
+    body.innerHTML = `<div class="note err">${esc(e.message)}</div>`;
+    return;
+  }
+  let onlyScene = false;   // 分镜图通常比选段图更适合当参考
+  let shown = REF_PICK_PAGE;
+
+  const paint = () => {
+    const pool = onlyScene ? imgs.filter(x => !x.snipId) : imgs;
+    body.innerHTML = `
+      <div class="ref-bar">
+        <span>共 ${pool.length} 张</span>
+        <label><input type="checkbox" id="refOnlyScene" ${onlyScene ? 'checked' : ''}> 只显示分镜图</label>
+      </div>
+      <div class="ref-grid">${pool.slice(0, shown).map(im => `
+        <div class="ref-cell" data-iid="${im.id}" title="${esc(im.prompt || '')}">
+          <img src="${im.thumbUrl}" loading="lazy" alt="">
+        </div>`).join('') || '<div class="note">这本书还没有出过图</div>'}
+      </div>
+      ${pool.length > shown ? `<button class="mini-btn" id="refMore">加载更多（还有 ${pool.length - shown} 张）</button>` : ''}`;
+    body.querySelector('#refOnlyScene').onchange = e => {
+      onlyScene = e.target.checked;
+      shown = REF_PICK_PAGE;
+      paint();
+    };
+    const more = body.querySelector('#refMore');
+    if (more) more.onclick = () => { shown += REF_PICK_PAGE; paint(); };
+    body.querySelectorAll('.ref-cell').forEach(cell => {
+      cell.onclick = () => setCharRefFromImage(cell.dataset.iid, c, listModal);
+    });
+  };
+  paint();
+}
+
+async function setCharRefFromImage(iid, c, listModal) {
+  try {
+    await API.asRef(iid, c.id);   // 后端把图复制成参考图，删原图不影响
+    await reloadChars();
+    if (listModal) renderCharList(listModal);
+    render();
+    closeModal();
+    toast('参考图已更新', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
 }
 
 /* ============ 原文对照（右侧面板，和分镜列表共用同一个展示位） ============ */
@@ -1294,7 +1880,8 @@ function renderReader(body, ch, scenes, data) {
     };
   });
   markEls.forEach(mk => { mk.onclick = () => activate(mk.dataset.sid, mk); });
-  if (markEls.length) activate(markEls[0].dataset.sid, markEls[0]);
+  // 从搜索结果跳进来时别抢先滚到第一个锚点，位置交给 applyFindHighlight
+  if (markEls.length && !APP.findTarget) activate(markEls[0].dataset.sid, markEls[0]);
 }
 
 /* ============ 原文选段配图（和分镜分开存、分开看） ============ */
@@ -2107,6 +2694,7 @@ function bind() {
   $('#btnPromptLab').onclick = openPromptLab;
   $('#btnPrevCh').onclick = () => jumpChapter(-1);
   $('#btnNextCh').onclick = () => jumpChapter(1);
+  $('#btnSearch').onclick = openSearch;
   // 右侧「分镜 / 原文」切换：只是换个展示位，不动数据
   $$('#boardView button').forEach(b => {
     b.onclick = () => {

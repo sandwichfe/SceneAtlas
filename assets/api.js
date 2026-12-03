@@ -36,6 +36,12 @@ const API = (() => {
     imageTest: (cfg) => call('/api/image/test', JSON_OPTS('POST', cfg)),
 
     extractCharacters: () => call('/api/extract/characters', JSON_OPTS('POST', {})),
+    // 角色出场索引：全书扫一遍，给「补齐外观」挑原文片段用（本地检索，不调模型）
+    charOccurrences: () => call('/api/characters/occurrences'),
+    // 全书人物扫描：抽样几段让模型挑名字，再在全书正文里做字面计数
+    scanCharacters: (chapters) => call('/api/characters/scan', JSON_OPTS('POST', { chapters })),
+    // 按选中的片段归纳外观串；只返回结果，写哪些字段由前端决定
+    describeCharacter: (cid, texts) => call('/api/characters/' + cid + '/describe', JSON_OPTS('POST', { texts })),
     extractScenes: (chapterId) => call('/api/extract/scenes', JSON_OPTS('POST', { chapterId })),
     // 抽取过程中的调用日志（逐段/逐批的模型请求与耗时）
     extractLog: (chapterId) => call('/api/extract/log/' + encodeURIComponent(chapterId)),
@@ -80,6 +86,8 @@ const API = (() => {
     },
     clearCharRef: (charId) => call('/api/characters/' + charId + '/ref', { method: 'DELETE' }),
     asRef: (imageId, charId) => call('/api/images/' + imageId + '/as-ref/' + charId, { method: 'POST' }),
+    // 图库：这本书出过的全部图（挑角色参考图用）
+    images: () => call('/api/images'),
 
     waitJob: async (jobId, onTick, timeoutMs = 600000) => {
       const t0 = Date.now();
