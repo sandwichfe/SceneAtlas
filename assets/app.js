@@ -1379,8 +1379,10 @@ function openSnipPanel(info) {
         await API.waitJob(res.job.id, j => { btn.textContent = j.stage || '出图中…'; });
         await refreshSnips();
         closeModal();
-        if (APP.view === 'snips') renderBoard();
-        toast('已生成，切到「配图」可以看', 'ok');
+        // 出图成功后直接切到「配图」，否则用户看不到刚出的这张
+        APP.view = 'snips';
+        renderBoard();
+        toast('已生成，已切到「配图」', 'ok');
       } catch (e) {
         btn.disabled = false;
         btn.textContent = '出图';
@@ -1487,6 +1489,7 @@ async function openSnipDetail(sp) {
         await API.waitJob(res.job.id, j => { btn.textContent = j.stage || '出图中…'; });
         await refreshSnips();
         closeModal();
+        APP.view = 'snips';   // 再出一张后同样跳到「配图」
         renderBoard();
         toast('已生成', 'ok');
       } catch (e) {
@@ -1638,6 +1641,21 @@ function openSettings() {
     labSys: '#setPLabSys', labUser: '#setPLabUser',
   };
   const m = openModal('设置', `
+    <div class="mfield" style="max-width:300px;"><label>出图方式 · 决定出图走哪套后端</label>
+      <select id="setProv">
+        <option value="comfyui" ${s.image.provider === 'comfyui' ? 'selected' : ''}>本地 ComfyUI</option>
+        <option value="openai" ${s.image.provider === 'openai' ? 'selected' : ''}>OpenAI 兼容图像接口</option>
+      </select></div>
+    <div class="note">选「本地 ComfyUI」时用「ComfyUI 出图」页的参数与工作流；选「OpenAI 兼容图像接口」时用「OpenAI 图像」页的配置。两套互斥：所选那套没配全时，出图会自动走另一套，不会互相要求。</div>
+
+    <div class="set-tabs" id="setTabs">
+      <button data-tab="llm" class="on">语言模型</button>
+      <button data-tab="prompt">提示词 / 风格词</button>
+      <button data-tab="comfy">ComfyUI 出图</button>
+      <button data-tab="openai">OpenAI 图像</button>
+    </div>
+
+    <div class="set-pane on" data-pane="llm">
     <div class="sect-title">云端 AI · 抽场景用的语言模型</div>
     <div class="note">填 OpenAI 兼容端点即可，请求由本地后端转发，不受浏览器 CORS 限制。Key 只存在本机 <code>data/settings.json</code>，不会下发到浏览器。点「测试连接」会用当前填写的内容探活，并把该接口的模型列表拉下来供选择。</div>
     <div class="mrow">
@@ -1648,7 +1666,9 @@ function openSettings() {
     <div class="mfield"><label>API Key</label><input id="setKey" type="password" value="" placeholder="${s.llm.hasKey ? '已保存 · 留空则不修改' : 'sk-...'}"></div>
     <div class="mfield"><label>并发数 · 同时发出的模型请求，1 最稳、越大越快（1-8）；抽场景和补写出图串都按这个数并发</label>
       <input id="setConc" type="number" min="1" max="8" value="${s.llm.concurrency || 2}"></div>
+    </div>
 
+    <div class="set-pane" data-pane="prompt">
     <div class="sect-title">抽取提示词</div>
     <div class="note">以下都是发给模型的原话，可以直接改。占位符必须保留：人物抽取用 <code>{{body}}</code>；场景抽取用 <code>{{title}}</code> <code>{{part_note}}</code> <code>{{body}}</code> <code>{{names}}</code>（角色名单）；出图串补写用 <code>{{items}}</code>；提示词台用 <code>{{limit}}</code> <code>{{body}}</code>。JSON 示例照正常写法即可，不用双写花括号。和默认完全一样的段落不会存盘，改坏了点「恢复默认」。</div>
     <div class="mfield"><label>人物抽取 · 系统提示</label>
@@ -1674,15 +1694,11 @@ function openSettings() {
       <textarea id="setStyle" rows="2">${esc(s.style)}</textarea></div>
     <div class="mfield"><label>中文风格词 · 切到中文模式时用；留空则沿用上面那份英文风格词</label>
       <textarea id="setStyleZh" rows="2">${esc(s.styleZh || '')}</textarea></div>
+    </div>
 
-    <div class="sect-title">出图后端</div>
+    <div class="set-pane" data-pane="comfy">
+    <div class="sect-title">ComfyUI · 本地出图</div>
     <div class="mrow">
-      <div class="mfield"><label>方式</label>
-        <select id="setProv">
-          <option value="comfyui" ${s.image.provider === 'comfyui' ? 'selected' : ''}>本地 ComfyUI</option>
-          <option value="openai" ${s.image.provider === 'openai' ? 'selected' : ''}>OpenAI 兼容图像接口</option>
-        </select>
-      </div>
       <div class="mfield"><label>ComfyUI 地址</label><input id="setComfy" value="${esc(s.image.comfyUrl)}"></div>
     </div>
     <div class="note">出图请求由后端代发，不再需要给 ComfyUI 加 CORS 参数，正常启动即可。点「测试连接」会把 ComfyUI 里所有模型（checkpoints / diffusion_models / text_encoders / vae）拉成下拉，按目录分组标注。</div>
@@ -1718,15 +1734,19 @@ function openSettings() {
       <textarea id="setWf" rows="10" style="font-size:11px;">${esc(s.image.workflow)}</textarea>
       <button class="mini-btn" id="btnResetWf" style="align-self:flex-start;">恢复默认 txt2img 模板</button>
     </div>
+    </div>
 
-    <div class="sect-title">OpenAI 兼容图像接口（备选）</div>
+    <div class="set-pane" data-pane="openai">
+    <div class="note">和 ComfyUI 二选一：这里填好 Base URL + 模型就不用再选 Checkpoint。请求由本地后端转发，Key 同样只存在本机。点「测试连接」会把该接口的模型列表拉下来，模型框可以直接下拉选。</div>
     <div class="mrow">
       <div class="mfield"><label>Base URL</label><input id="setImgBase" value="${esc(s.image.openai.baseUrl)}" placeholder="https://api.openai.com/v1"></div>
-      <div class="mfield"><label>模型</label><input id="setImgModel" value="${esc(s.image.openai.model)}" placeholder="gpt-image-1 / dall-e-3"></div>
+      <div class="mfield"><label>模型</label><input id="setImgModel" value="${esc(s.image.openai.model)}" list="imgModelList" placeholder="gpt-image-1 / dall-e-3"><datalist id="imgModelList"></datalist></div>
+      <div class="mfield" style="flex:0 0 118px;"><label>&nbsp;</label><button class="btn sm" id="btnPingImage" style="white-space:nowrap;">测试连接</button></div>
     </div>
     <div class="mrow">
       <div class="mfield"><label>API Key</label><input id="setImgKey" type="password" value="" placeholder="${s.image.openai.hasKey ? '已保存 · 留空则不修改' : 'sk-...'}"></div>
-      <div class="mfield"><label>尺寸</label><input id="setImgSize" value="${esc(s.image.openai.size)}"></div>
+      <div class="mfield"><label>尺寸</label><input id="setImgSize" value="${esc(s.image.openai.size)}" placeholder="1024x1024"></div>
+    </div>
     </div>
   `, [
     { text: '取消', act: closeModal },
@@ -1763,7 +1783,23 @@ function openSettings() {
       render();
       toast('已保存', 'ok');
     } },
-  ]);
+  ], 'wide');
+
+  // 分页切换：只切显示，输入框一直都在，保存时统一读取
+  const setTabs = m.querySelector('#setTabs');
+  setTabs.querySelectorAll('button').forEach(b => {
+    b.onclick = () => {
+      setTabs.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+      m.querySelectorAll('.set-pane').forEach(p => p.classList.toggle('on', p.dataset.pane === b.dataset.tab));
+    };
+  });
+  // 换出图方式时跳到对应页，免得改了方式还翻不到要填的配置
+  const provBox = m.querySelector('#setProv');
+  provBox.onchange = () => {
+    const tab = setTabs.querySelector(`button[data-tab="${provBox.value === 'openai' ? 'openai' : 'comfy'}"]`);
+    if (tab) tab.click();
+  };
+
 
   // 提示词恢复默认：只回填输入框，仍需点「保存」才生效
   m.querySelector('#btnPromptReset').onclick = async () => {
@@ -1793,6 +1829,33 @@ function openSettings() {
       const models = res.models || [];
       m.querySelector('#modelList').innerHTML = models.map(x => `<option value="${esc(x)}">`).join('');
       const box = m.querySelector('#setModel');
+      if (models.length && !box.value) box.value = models[0];
+      if (models.length && box.value && models.indexOf(box.value) < 0) {
+        toast(`连上了，但列表里没有「${box.value}」，确认模型名拼写`, 'err');
+      } else {
+        toast(models.length ? `连接成功，拉到 ${models.length} 个模型`
+          : ('连接成功' + (res.note ? '：' + res.note : '')), 'ok');
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '测试连接';
+    }
+  };
+  // OpenAI 兼容图像接口探活：同样把模型列表灌进 datalist，模型框可直接下拉选
+  m.querySelector('#btnPingImage').onclick = async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = '连接中…';
+    try {
+      const res = await API.imageTest({
+        baseUrl: m.querySelector('#setImgBase').value.trim(),
+        apiKey: m.querySelector('#setImgKey').value.trim(),
+      });
+      const models = res.models || [];
+      m.querySelector('#imgModelList').innerHTML = models.map(x => `<option value="${esc(x)}">`).join('');
+      const box = m.querySelector('#setImgModel');
       if (models.length && !box.value) box.value = models[0];
       if (models.length && box.value && models.indexOf(box.value) < 0) {
         toast(`连上了，但列表里没有「${box.value}」，确认模型名拼写`, 'err');

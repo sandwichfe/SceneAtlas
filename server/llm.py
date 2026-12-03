@@ -324,6 +324,41 @@ async def probe(llm):
     return models, ''
 
 
+async def probe_image(conf):
+    """探活 OpenAI 兼容图像接口，返回 (models, note)。
+
+    图像接口不一定实现 /models，取不到列表时只要地址能连通就算通过，
+    模型名让用户手填。
+    """
+    base = _base(conf)
+    try:
+        async with httpx.AsyncClient(timeout=20) as cli:
+            r = await cli.get(base + '/models', headers=_headers(conf))
+    except httpx.TimeoutException:
+        raise LLMError('连接超时：%s' % base)
+    except httpx.HTTPError as e:
+        raise LLMError('连不上 %s：%s' % (base, e))
+
+    if r.status_code in (404, 405):
+        return [], '该接口没有 /models，只能确认地址通；模型名请手动填'
+    if r.status_code in (401, 403):
+        raise LLMError('鉴权失败（%s）：检查 API Key' % r.status_code)
+    if r.status_code >= 400:
+        raise LLMError('图像接口 %s：%s' % (r.status_code, r.text[:300]))
+
+    data = r.json()
+    items = data.get('data') if isinstance(data, dict) else data
+    models, seen = [], set()
+    for it in (items or []):
+        mid = str((it.get('id') if isinstance(it, dict) else it) or '').strip()
+        if mid and mid not in seen:
+            seen.add(mid)
+            models.append(mid)
+    if not models:
+        return [], '接口通了但没返回模型列表，确认 Base URL 里要不要带 /v1'
+    return models, ''
+
+
 def _blocks(text):
     """按空行切块，返回 [(start, end)]"""
     out, i, n = [], 0, len(text)

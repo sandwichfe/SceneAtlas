@@ -32,6 +32,8 @@ const API = (() => {
     promptDefaults: () => call('/api/prompts/defaults'),
     // 用表单里当前填的内容探活云端 AI，顺便拉模型列表
     llmTest: (cfg) => call('/api/llm/test', JSON_OPTS('POST', cfg)),
+    // 探活 OpenAI 兼容图像接口，同样把模型列表拉回来
+    imageTest: (cfg) => call('/api/image/test', JSON_OPTS('POST', cfg)),
 
     extractCharacters: () => call('/api/extract/characters', JSON_OPTS('POST', {})),
     extractScenes: (chapterId) => call('/api/extract/scenes', JSON_OPTS('POST', { chapterId })),

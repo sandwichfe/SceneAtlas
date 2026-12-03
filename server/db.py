@@ -151,6 +151,19 @@ def init():
         if 'snip_id' not in have:
             c.execute('ALTER TABLE images ADD COLUMN snip_id TEXT')
         c.execute('CREATE INDEX IF NOT EXISTS idx_images_snip ON images(snip_id)')
+        # 老数据修复：早期 add_image 漏写 snip_id，选段配图落库后挂不上选段。
+        # 用 jobs.image_id 反查补回，并把受影响选段的封面/张数重算一遍。
+        fixed = c.execute(
+            'SELECT j.image_id AS iid, j.snip_id AS sid FROM jobs j JOIN images i ON i.id = j.image_id '
+            "WHERE j.snip_id IS NOT NULL AND (i.snip_id IS NULL OR i.snip_id = '')"
+        ).fetchall()
+        for row in fixed:
+            c.execute('UPDATE images SET snip_id=? WHERE id=?', (row['sid'], row['iid']))
+        for sid in {row['sid'] for row in fixed}:
+            rows = c.execute('SELECT id FROM images WHERE snip_id=? ORDER BY created_at DESC',
+                             (sid,)).fetchall()
+            c.execute('UPDATE snips SET image_count=?, latest_image_id=? WHERE id=?',
+                      (len(rows), rows[0]['id'] if rows else None, sid))
         have = {r[1] for r in c.execute('PRAGMA table_info(jobs)')}
         for col, kind in (('snip_id', 'TEXT'), ('kind', 'TEXT')):
             if col not in have:
@@ -699,10 +712,12 @@ def add_image(rec):
         if not bid:
             r = c.execute('SELECT book_id FROM chapters WHERE id=?', (rec.get('chapter_id'),)).fetchone()
             bid = r['book_id'] if r else current_book_id()
+        # snip_id 必须一起写：选段配图靠它挂到选段上（先前漏写导致图落库后查不到）
         c.execute(
-            'INSERT INTO images (id, book_id, scene_id, chapter_id, path, thumb_path, prompt, seed, created_at, meta) '
-            'VALUES (?,?,?,?,?,?,?,?,?,?)',
-            (rec['id'], bid, rec['scene_id'], rec['chapter_id'], rec['path'], rec.get('thumb_path'),
+            'INSERT INTO images (id, book_id, scene_id, snip_id, chapter_id, path, thumb_path, '
+            'prompt, seed, created_at, meta) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            (rec['id'], bid, rec['scene_id'], rec.get('snip_id'), rec['chapter_id'],
+             rec['path'], rec.get('thumb_path'),
              rec.get('prompt', ''), rec.get('seed', 0), int(time.time() * 1000),
              json.dumps(rec.get('meta') or {}, ensure_ascii=False)),
         )

@@ -501,6 +501,19 @@ mark.hl.on::before { color: #fff; }
   text-transform: uppercase; margin-top: 4px;
   padding-bottom: 5px; border-bottom: 1px solid var(--line);
 }
+/* 设置弹窗按模块分页：一个 tab 一套配置，避免长表单全挤在一起 */
+.set-tabs {
+  display: flex; gap: 2px; border-bottom: 1px solid var(--line);
+}
+.set-tabs button {
+  border: none; background: transparent; color: var(--muted);
+  font-size: 12px; padding: 7px 12px; margin-bottom: -1px;
+  border-bottom: 2px solid transparent; white-space: nowrap; transition: .12s;
+}
+.set-tabs button:hover { color: var(--ink); }
+.set-tabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.set-pane { display: none; flex-direction: column; gap: 13px; }
+.set-pane.on { display: flex; }
 .drop-zone {
   border: 1.5px dashed var(--line-2); border-radius: 9px;
   padding: 22px; text-align: center; color: var(--muted);

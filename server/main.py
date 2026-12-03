@@ -163,6 +163,23 @@ async def llm_test(req: Request):
     return {'ok': True, 'models': models, 'note': note}
 
 
+@app.post('/api/image/test')
+async def image_test(req: Request):
+    """探活 OpenAI 兼容图像接口，并尽量拉回模型列表给下拉选择"""
+    body = await req.json()
+    saved = load_settings()['image'].get('openai') or {}
+    conf = {
+        'baseUrl': (body.get('baseUrl') or '').strip() or saved.get('baseUrl', ''),
+        # Key 不下发浏览器，表单里通常是空的，这时用本机已保存的那把
+        'apiKey': (body.get('apiKey') or '').strip() or saved.get('apiKey', ''),
+    }
+    try:
+        models, note = await llm.probe_image(conf)
+    except llm.LLMError as e:
+        raise HTTPException(400, str(e))
+    return {'ok': True, 'models': models, 'note': note}
+
+
 @app.get('/api/meta/{k}')
 def get_meta(k: str):
     return {'v': db.get_meta(k, None)}
@@ -748,12 +765,12 @@ class Canceled(Exception):
     pass
 
 
-def friendly_net_error(err, url):
-    """把 httpx 的底层连接错误翻译成人话"""
+def friendly_net_error(err, url, label='ComfyUI'):
+    """把 httpx 的底层连接错误翻译成人话；label 是后端的名字（ComfyUI / OpenAI 图像接口）"""
     msg = str(err)
     low = msg.lower()
     if 'connect' in low or 'connection' in low or 'timeout' in low:
-        return '连不上 ComfyUI（%s）：确认它已启动、端口对得上。原始错误：%s' % (url, msg)
+        return '连不上 %s（%s）：确认它已启动、地址端口对得上。原始错误：%s' % (label, url, msg)
     return msg
 
 
@@ -769,17 +786,47 @@ def _save_thumb(src, dst, size=512):
         pass
 
 
+def pick_image_backend(img_cfg):
+    """出图后端二选一：OpenAI 兼容图像接口 / 本地 ComfyUI。
+
+    先按设置里显式选的「方式」走；那套没配全时退回另一套，
+    避免出现「OpenAI 已经填好了，却因为没选 Checkpoint 出不了图」。
+    """
+    oc = img_cfg.get('openai') or {}
+    openai_ready = bool((oc.get('baseUrl') or '').strip() and (oc.get('model') or '').strip())
+    tpl = img_cfg.get('workflow') or comfy.DEFAULT_WORKFLOW
+    # 模板里没有 {{ckpt}} 占位符时，不选 checkpoint 也能出图
+    comfy_ready = bool((img_cfg.get('ckpt') or '').strip()) or '{{ckpt}}' not in tpl
+
+    if img_cfg.get('provider') == 'openai':
+        if openai_ready:
+            return 'openai'
+        if comfy_ready:
+            return 'comfyui'
+        raise comfy.ComfyError('出图方式选了 OpenAI 兼容图像接口，但 Base URL / 模型名没填：'
+                               '去「设置 → OpenAI 图像」补齐，或换回 ComfyUI')
+    if comfy_ready:
+        return 'comfyui'
+    if openai_ready:
+        return 'openai'
+    raise comfy.ComfyError('还没配出图后端：设置里选 ComfyUI 的 Checkpoint，'
+                           '或填 OpenAI 兼容图像接口（Base URL + 模型名）')
+
+
 async def run_job(job):
     jid = job['id']
     img_cfg = load_settings()['image']
+    backend = img_cfg.get('provider') or 'comfyui'   # 出错时用来决定错误信息里报哪个后端
     try:
         db.update_job(jid, status='running', stage='准备中')
         if jid in CANCELED:
             raise Canceled()
 
+        backend = pick_image_backend(img_cfg)
+
         ref_name = ''
         has_ref_slot = '{{ref_image}}' in (img_cfg.get('workflow') or '')
-        if img_cfg.get('provider') == 'comfyui' and has_ref_slot:
+        if backend == 'comfyui' and has_ref_slot:
             for cid in db.job_ref_ids(jid):
                 row = db.get_character_row(cid)
                 if row and row['ref_path']:
@@ -793,7 +840,7 @@ async def run_job(job):
         if jid in CANCELED:
             raise Canceled()
 
-        if img_cfg.get('provider') == 'openai':
+        if backend == 'openai':
             data, seed_used = await _gen_openai(img_cfg, job)
             meta = {'backend': 'openai'}
         else:
@@ -866,8 +913,12 @@ async def run_job(job):
     except Canceled:
         db.update_job(jid, status='canceled', stage='已取消')
     except Exception as e:
-        db.update_job(jid, status='failed', stage='失败',
-                      error=friendly_net_error(e, img_cfg.get('comfyUrl'))[:500])
+        # 实际走的是哪套后端，错误里就报哪套，别把 OpenAI 的连不上说成 ComfyUI
+        if backend == 'openai':
+            err = friendly_net_error(e, (img_cfg.get('openai') or {}).get('baseUrl'), 'OpenAI 图像接口')
+        else:
+            err = friendly_net_error(e, img_cfg.get('comfyUrl'))
+        db.update_job(jid, status='failed', stage='失败', error=err[:500])
     finally:
         CANCELED.discard(jid)
 
