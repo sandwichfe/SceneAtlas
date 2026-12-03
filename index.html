@@ -2,13 +2,15 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>场景绘卷</title>
-<link rel="stylesheet" href="assets/app.css?v=16">
+<link rel="stylesheet" href="assets/app.css?v=18">
 </head>
 <body>
 
 <header class="topbar">
+  <!-- 手机端：章节抽屉开关（桌面隐藏） -->
+  <button id="btnDrawer" class="btn ghost drawer-btn" title="章节列表">☰</button>
   <div class="brand">
     <span class="mark"></span>
     <span class="bname">场景绘卷</span>
@@ -28,7 +30,12 @@
     <button id="btnSettings" class="btn ghost">设置</button>
     <button id="btnExport" class="btn ghost">导出</button>
   </div>
+  <!-- 手机端：把上面那排按钮收进这里（桌面隐藏） -->
+  <button id="btnMore" class="btn ghost more-btn" title="更多操作">···</button>
 </header>
+
+<!-- 手机端抽屉打开时的遮罩 -->
+<div id="drawerMask" class="drawer-mask hidden"></div>
 
 <main class="layout">
   <aside class="sidebar">
@@ -165,6 +172,6 @@
 <script src="assets/store.js?v=6"></script>
 <script src="assets/split.js?v=3"></script>
 <script src="assets/api.js?v=10"></script>
-<script src="assets/app.js?v=21"></script>
+<script src="assets/app.js?v=22"></script>
 </body>
 </html>

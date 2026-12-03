@@ -234,6 +234,7 @@ function gotoChapter(ch) {
   render();
   const li = $('#chapterList li.active');
   if (li) li.scrollIntoView({ block: 'nearest' });
+  closeDrawer();   // 手机端点完章节就把抽屉收起来，好看到正文
 }
 
 /* 上一章 / 下一章：到边界就不动 */
@@ -259,15 +260,20 @@ function renderBoard() {
   const ch = APP.curChapter;
   const list = $('#sceneList');
   const seq = ++APP.boardSeq;   // 让上一次还没填完的原文视图作废
+  const prevTop = list.scrollTop;   // 清空列表会把滚动位置抹掉，先记下来
   list.innerHTML = '';
   list.classList.remove('plain', 'reader-mode');
 
   // 换章才回顶：同一章内的重绘（选中场景等）不该把用户滚到的位置弹回去
-  if (APP.boardChId !== (ch && ch.id)) {
+  const sameCh = APP.boardChId === (ch && ch.id);
+  if (!sameCh) {
     list.scrollTop = 0;
     APP.boardChId = ch ? ch.id : null;
     APP.snips = [];   // 选段配图也跟着章节走，避免串到上一章
   }
+  // 等本轮卡片插入完成后还原滚动位置（手机单列刷一次就回顶会很难受）
+  const keepTop = sameCh ? prevTop : 0;
+  requestAnimationFrame(() => { if (seq === APP.boardSeq) list.scrollTop = keepTop; });
 
   const hasChapters = APP.chapters.length > 0;
   $('#boardEmpty').classList.toggle('hidden', hasChapters);
@@ -2038,8 +2044,50 @@ function closeModal() {
   if (!modalStack.length) document.removeEventListener('keydown', escClose);
 }
 
+/* ---- 手机端浮层：章节抽屉 / 顶栏「更多」菜单（桌面这俩按钮是隐藏的，调了也没副作用） ---- */
+const PHONE_MQ = window.matchMedia('(max-width: 720px)');
+
+function closeDrawer() {
+  document.body.classList.remove('drawer-open');
+  const mask = $('#drawerMask');
+  if (mask) mask.classList.add('hidden');
+}
+
+function openDrawer() {
+  closeMoreMenu();   // 两个浮层不同时开，免得互相遮挡
+  document.body.classList.add('drawer-open');
+  const mask = $('#drawerMask');
+  if (mask) mask.classList.remove('hidden');
+}
+
+function closeMoreMenu() {
+  $('.topbar').classList.remove('menu-open');
+}
+
 /* ============ 事件绑定 ============ */
 function bind() {
+  // 手机端：抽屉开合、「更多」菜单开合、遮罩点击关闭
+  $('#btnDrawer').onclick = e => {
+    e.stopPropagation();
+    if (document.body.classList.contains('drawer-open')) closeDrawer();
+    else openDrawer();
+  };
+  $('#btnMore').onclick = e => {
+    e.stopPropagation();
+    closeDrawer();
+    $('.topbar').classList.toggle('menu-open');
+  };
+  $('#drawerMask').onclick = closeDrawer;
+  // 点顶栏以外的地方，或点了面板里的按钮，都把「更多」收起来
+  document.addEventListener('click', e => {
+    if (!e.target.closest || !e.target.closest('.topbar') || e.target.closest('.topbar-actions button')) closeMoreMenu();
+  });
+  // 转回桌面宽度时清掉手机端的浮层状态
+  window.addEventListener('resize', () => {
+    if (!PHONE_MQ.matches) { closeDrawer(); closeMoreMenu(); }
+  });
+
+
   $$('#langSwitch button').forEach(b => { b.onclick = () => setLang(b.dataset.lang); });
   $('#btnImport').onclick = openImport;
   $('#btnBooks').onclick = openBooks;

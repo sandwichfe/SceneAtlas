@@ -14,6 +14,7 @@
   --warn: #9a6b18;
   --danger: #9e3b34;
   --radius: 10px;
+  --topbar-h: 52px;   /* 顶栏高度：布局、抽屉、详情面板都按它对齐 */
   --shadow: 0 1px 2px rgba(30,26,20,.05), 0 8px 24px -16px rgba(30,26,20,.3);
   --font: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
@@ -37,7 +38,7 @@ button { cursor: pointer; }
 
 /* ---------- topbar ---------- */
 .topbar {
-  height: 52px;
+  height: var(--topbar-h);
   display: flex;
   align-items: center;
   gap: 20px;
@@ -115,7 +116,8 @@ button { cursor: pointer; }
 .layout {
   display: grid;
   grid-template-columns: 236px minmax(0, 1fr) 0px;
-  height: calc(100vh - 52px);
+  height: calc(100vh - var(--topbar-h));
+  height: calc(100dvh - var(--topbar-h));   /* 手机地址栏收放时别跳动 */
   transition: grid-template-columns .18s ease;
 }
 .layout.inspecting { grid-template-columns: 236px minmax(0, 1fr) 392px; }
@@ -325,7 +327,7 @@ button { cursor: pointer; }
 
 .field-row { display: flex; flex-direction: column; gap: 4px; }
 .field-row.two { flex-direction: row; gap: 10px; }
-.field-row.two > div { flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.field-row.two > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .field-row label {
   font-size: 11px; color: var(--muted); font-weight: 500;
   display: flex; align-items: center; gap: 6px; letter-spacing: .3px;
@@ -335,6 +337,7 @@ button { cursor: pointer; }
   border: 1px solid var(--line); background: var(--panel-2);
   border-radius: 6px; padding: 6px 8px; resize: vertical;
   line-height: 1.5; transition: .12s;
+  width: 100%; min-width: 0;   /* 窄屏下别被输入框的固有宽度撑破两列布局 */
 }
 .field-row input:focus, .field-row textarea:focus {
   outline: none; border-color: var(--line-2); background: var(--panel);
@@ -644,12 +647,131 @@ mark.hl.on::before { color: #fff; }
 @media (max-width: 1000px) {
   .layout, .layout.inspecting { grid-template-columns: 180px minmax(0, 1fr); }
   .inspector {
-    position: fixed; right: 0; top: 52px; bottom: 0;
+    position: fixed; right: 0; top: var(--topbar-h); bottom: 0;
     width: min(380px, 94vw); z-index: 40;
     box-shadow: -12px 0 32px -16px rgba(30, 26, 20, .35);
   }
   .board-empty { inset: 120px 0 0 180px; }
   .bsub { display: none; }
+}
+
+/* ---------- 窄屏顶栏（≤1240）：桌面那排按钮放不下，先收进「更多」菜单 ---------- */
+/* 这两个按钮只在窄屏出现，桌面一律隐藏 */
+.drawer-btn, .more-btn { display: none; }
+.drawer-mask {
+  position: fixed; inset: var(--topbar-h) 0 0 0; z-index: 39;
+  background: rgba(27,26,23,.38); display: none;
+}
+
+@media (max-width: 1240px) {
+  /* 品牌区瘦身，作品名吃掉剩余宽度，其余按钮收进「更多」 */
+  .topbar { gap: 8px; padding: 0 10px; }
+  .bsub, .ver { display: none; }
+  .more-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 34px; min-height: 32px; padding: 4px 8px; font-size: 15px;
+    margin-left: auto;
+  }
+  .proj-title { max-width: none; min-width: 0; flex: 1 1 auto; }
+
+  .topbar-actions { display: none; }
+  .topbar.menu-open .topbar-actions {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    position: absolute; right: 8px; top: calc(var(--topbar-h) - 2px);
+    width: min(400px, calc(100vw - 16px)); padding: 8px;
+    background: var(--panel); border: 1px solid var(--line-2); border-radius: 10px;
+    box-shadow: 0 14px 34px -18px rgba(30,26,20,.6); z-index: 45;
+  }
+  /* 面板里按钮两列排，语言切换保持原样占位 */
+  .topbar.menu-open .topbar-actions .btn {
+    flex: 1 1 calc(50% - 3px);
+    border-color: var(--line); background: var(--panel-2);   /* 面板里给浅边框，别只剩几个字 */
+  }
+  /* 语言切换在面板里独占首行，两个按钮各占一半，看着像一组设置项 */
+  .topbar.menu-open .topbar-actions .lang-switch { order: -1; flex: 1 0 100%; }
+  .topbar.menu-open .topbar-actions .lang-switch button { flex: 1; }
+
+  /* 平板宽度下章头控件也容易挤，允许折行 */
+  .bh-right { flex-wrap: wrap; gap: 8px; }
+}
+
+/* ---------- 手机端（≤720）：三栏立不住，改成「抽屉 + 单列 + 全屏详情」 ---------- */
+@media (max-width: 720px) {
+  /* --- 顶栏再加个抽屉开关 --- */
+  .bname { font-size: 13px; }
+  .drawer-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 34px; min-height: 32px; padding: 4px 8px; font-size: 15px;
+  }
+
+  /* --- 布局：单列，侧栏变可收起的抽屉 --- */
+  .layout, .layout.inspecting {
+    grid-template-columns: minmax(0, 1fr);
+    transition: none;   /* 手机上动画交给抽屉自己，列宽不要过渡 */
+  }
+  .sidebar {
+    position: fixed; top: var(--topbar-h); bottom: 0; left: 0;
+    width: min(84vw, 300px); z-index: 40;
+    transform: translateX(-100%); transition: transform .2s ease;
+    box-shadow: 10px 0 30px -22px rgba(30,26,20,.5);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  body.drawer-open .sidebar { transform: none; }
+  .drawer-mask { display: block; }
+  .drawer-mask.hidden { display: none; }
+
+  /* --- 章头：折成两行，别把按钮挤出屏幕 --- */
+  .board-head { flex-direction: column; align-items: stretch; gap: 9px; padding: 12px 12px 10px; }
+  .board-head h2 { font-size: 15px; }
+  .bh-meta { font-size: 11.5px; }
+  #btnExtractChapter { margin-left: auto; }
+
+  /* --- 分镜 / 配图：单列，卡片整宽 --- */
+  .scene-list {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px 12px calc(40px + env(safe-area-inset-bottom));
+    gap: 10px;
+  }
+  .scene-list.reader-mode { padding: 0; }
+  .board-empty { inset: 140px 20px 0; }
+  /* 原文对照：上下堆叠，不做左右分栏 */
+  .reader { flex-direction: column; }
+  .reader-side { flex: 0 0 auto; max-height: 38vh; border-left: none; border-top: 1px solid var(--line); }
+  .board-reader { padding: 0 14px 48px; }
+
+  /* --- 场景详情：整屏面板 --- */
+  .inspector {
+    position: fixed; inset: var(--topbar-h) 0 0 0; width: auto;
+    z-index: 50; border-left: none;
+  }
+  .insp-body { padding: 12px 12px calc(20px + env(safe-area-inset-bottom)); }
+  .icon-btn { width: 34px; height: 34px; font-size: 20px; }
+
+  /* --- 弹窗：手机上占满一屏，内部自己滚 --- */
+  .modal-mask { padding: 0; align-items: stretch; }
+  .modal {
+    max-width: none; height: 100%; max-height: 100dvh;
+    border-radius: 0; border: none;
+  }
+  .modal-body { padding: 14px 14px calc(16px + env(safe-area-inset-bottom)); }
+  .mrow { flex-direction: column; gap: 10px; }
+
+  /* --- 触控：按钮 / 小按钮 / 标签都要点得到 --- */
+  .btn { min-height: 34px; }
+  .btn.sm { padding: 6px 10px; }
+  .mini-btn { padding: 6px 8px; }
+  .chip { padding: 5px 10px; }
+  .view-switch button, .lang-switch button { padding: 6px 11px; }
+  .snip-fab { padding: 8px 16px; font-size: 13px; }
+
+  /* --- 浮层 --- */
+  .op-log { left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); width: auto; }
+  .toast { max-width: 86vw; }
+
+  /* iOS 聚焦小于 16px 的输入框会强制放大页面，这里统一提到 16px */
+  .proj-title, .insp-title, .field-row input, .field-row textarea, .field-row select,
+  .mfield input, .mfield textarea, #finalPrompt { font-size: 16px; }
+  .field-row textarea, #finalPrompt { line-height: 1.6; }
 }
 
 /* ---------- 作品库（多本小说） ---------- */
