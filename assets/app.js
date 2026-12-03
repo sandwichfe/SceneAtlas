@@ -365,6 +365,11 @@ function gotoSearchHit(r, offset, q) {
   closeDrawer();
 }
 
+/* 出场片段里点章节名：和搜索跳转同一条路，落点用片段的段落起点，标亮的是这处称呼 */
+function gotoOccurrence(h) {
+  gotoSearchHit({ chapterId: h.chapterId }, h.start, h.name);
+}
+
 /* 右侧现在该显示什么：手动切过就听用户的，否则有分镜看分镜、没分镜铺原文 */
 function boardViewOf(hasScenes) {
   if (APP.view === 'text') return 'text';
@@ -1824,7 +1829,7 @@ function openCharCandidate(name, count, m, max) {
     selectable: false,
     loadPage: offset => API.charOccPreview(name, offset, OCC_PAGE_SIZE),
     note: st => st.count
-      ? `全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。确认没问题就加入角色库，外观之后在列表里挑原文补。`
+      ? `全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。确认没问题就加入角色库，外观之后在列表里挑原文补。点章节名可以跳过去看上下文。`
       : '正文里没直接搜到这个称呼，可能是别名或叙述里换过叫法，可以加进库再手动补别名。',
     buttons: (picked, getData) => [
       { text: '取消', act: closeModal },
@@ -1865,11 +1870,14 @@ function splitAliases(v) {
 }
 
 const OCC_PAGE_SIZE = 20;   // 出场片段弹窗一页给几段
+/* 勾选先按角色记在内存里：点章节名跳去看上下文会把弹窗收掉，回来看时不用重勾 */
+const occPickCache = new Map();
 
 /* 出场片段弹窗：片段按页从后端取，勾选状态按「章节+位置」记，翻页不丢。
-   cfg: { title, name, selectable, loadPage(offset), note(st)|string, buttons(picked, getData) } */
+   cfg: { title, name, selectable, cacheKey, loadPage(offset), note(st)|string, buttons(picked, getData) } */
 function openOccModal(cfg) {
-  const picked = new Map();   // key -> 片段，跨页保留
+  const picked = (cfg.cacheKey && occPickCache.get(cfg.cacheKey)) || new Map();   // key -> 片段，跨页保留
+  if (cfg.cacheKey) occPickCache.set(cfg.cacheKey, picked);
   let items = [];
   let last = null;            // 最近一页的返回，含 count / total
   const box = openModal(cfg.title, `
@@ -1891,10 +1899,21 @@ function openOccModal(cfg) {
       <${tag} class="occ-item${cfg.selectable ? '' : ' static'}">
         ${cfg.selectable ? `<input type="checkbox" value="${i}" ${picked.has(keyOf(h)) ? 'checked' : ''}>` : ''}
         <div class="occ-body">
-          <div class="occ-ch">${esc(h.title)}${h.name !== cfg.name ? ' · 以「' + esc(h.name) + '」出现' : ''}</div>
+          <div class="occ-ch"><button type="button" class="occ-ch-btn" data-jump="${i}" title="跳到这一章的原文">${esc(h.title)}</button>${h.name !== cfg.name ? ' · 以「' + esc(h.name) + '」出现' : ''}</div>
           <div class="occ-txt">${esc(h.snippet)}</div>
         </div>
       </${tag}>`).join('');
+    // 点章节名：收起弹窗，跳到那一章原文并把这处称呼标亮
+    listEl.querySelectorAll('[data-jump]').forEach(btn => {
+      btn.onclick = e => {
+        e.preventDefault();   // 别让 label 顺手把勾选切了
+        e.stopPropagation();
+        const h = items[+btn.dataset.jump];
+        if (!h) return;
+        closeModal();
+        gotoOccurrence(h);
+      };
+    });
     if (!cfg.selectable) return;
     listEl.querySelectorAll('input[type=checkbox]').forEach(inp => {
       inp.onchange = () => {
@@ -1969,14 +1988,16 @@ function openCharOccurrences(c) {
     title: `出场 · ${st.name}`,
     name: st.name,
     selectable: true,
+    cacheKey: c.id,     // 跳去看上下文再回来，勾选还在
     loadPage: offset => API.charOccPage(c.id, offset, OCC_PAGE_SIZE),
-    note: `全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。挑 1~3 段最能说明长相的原文（第一次出场通常最全），AI 只按选中的段落写外观。`,
+    note: `全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。挑 1~3 段最能说明长相的原文（第一次出场通常最全），AI 只按选中的段落写外观。点章节名可以跳过去看上下文。`,
     buttons: picked => [
       { text: '取消', act: closeModal },
       { text: '让 AI 写外观', primary: true, act: () => {
         const chosen = Array.from(picked.values());
         if (!chosen.length) { toast('先勾选至少一段原文', 'err'); return; }
         if (chosen.length > 4) { toast('最多选 4 段，段落太多容易揉成四不像', 'err'); return; }
+        occPickCache.delete(c.id);   // 已经拿去写外观了，下次重新挑
         closeModal();
         openCharDescribe(c, chosen);
       } },
