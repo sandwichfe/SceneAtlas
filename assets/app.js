@@ -39,7 +39,7 @@ function toast(msg, kind) {
 
 /* 设置以后端为准（密钥不出服务端），这里只保留一份结构兜底 */
 const DEFAULT_SETTINGS = () => ({
-  llm: { baseUrl: '', apiKey: '', model: '', hasKey: false, prompts: {} },
+  llm: { baseUrl: '', apiKey: '', model: '', hasKey: false, concurrency: 2, prompts: {} },
   style: '',
   styleZh: '',
   image: {
@@ -1403,6 +1403,8 @@ function openSettings() {
       <div class="mfield" style="flex:0 0 118px;"><label>&nbsp;</label><button class="btn sm" id="btnPingLlm" style="white-space:nowrap;">测试连接</button></div>
     </div>
     <div class="mfield"><label>API Key</label><input id="setKey" type="password" value="" placeholder="${s.llm.hasKey ? '已保存 · 留空则不修改' : 'sk-...'}"></div>
+    <div class="mfield"><label>并发数 · 同时发出的模型请求，1 最稳、越大越快（1-8）；抽场景和补写出图串都按这个数并发</label>
+      <input id="setConc" type="number" min="1" max="8" value="${s.llm.concurrency || 2}"></div>
 
     <div class="sect-title">抽取提示词</div>
     <div class="note">以下都是发给模型的原话，可以直接改。占位符必须保留：人物抽取用 <code>{{body}}</code>；场景抽取用 <code>{{title}}</code> <code>{{part_note}}</code> <code>{{body}}</code> <code>{{names}}</code>（角色名单）；出图串补写用 <code>{{items}}</code>；提示词台用 <code>{{limit}}</code> <code>{{body}}</code>。JSON 示例照正常写法即可，不用双写花括号。和默认完全一样的段落不会存盘，改坏了点「恢复默认」。</div>
@@ -1489,6 +1491,7 @@ function openSettings() {
       s.llm.baseUrl = m.querySelector('#setBase').value.trim();
       s.llm.model = m.querySelector('#setModel').value.trim();
       s.llm.apiKey = m.querySelector('#setKey').value.trim();
+      s.llm.concurrency = Math.max(1, Math.min(8, +m.querySelector('#setConc').value || 2));
       // 提示词原样保存，不 trim，保留用户自己的排版
       s.llm.prompts = {};
       Object.keys(PROMPT_FIELDS).forEach(k => {

@@ -27,6 +27,8 @@ DEFAULT_SETTINGS = {
         'baseUrl': 'https://api.siliconflow.cn/v1',
         'apiKey': '',
         'model': 'Qwen/Qwen2.5-72B-Instruct',
+        # 同时发出的模型请求数：抽场景的分段、补写出图串的批次都按这个并发
+        'concurrency': 2,
         # 抽取提示词：只存用户改过的那几段，没改的用 llm.DEFAULT_PROMPTS
         'prompts': {},
     },

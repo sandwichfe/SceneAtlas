@@ -222,6 +222,15 @@ def _reply(data):
         raise LLMError('AI 返回格式异常：%s' % json.dumps(data, ensure_ascii=False)[:300])
 
 
+def _concurrency(llm):
+    """同时发出的模型请求数，设置里可改：默认 2，夹在 1-8 之间。"""
+    try:
+        n = int(llm.get('concurrency') or 2)
+    except (TypeError, ValueError):
+        n = 2
+    return max(1, min(n, 8))
+
+
 async def chat(llm, messages, temperature=0.3, max_tokens=32768, force_json=True):
     body = {
         'model': llm.get('model'),
@@ -378,12 +387,16 @@ def chunks_with_spans(text, size=2600):
         return []
     if len(text) <= size:
         return [(0, len(text))]
+    # 先按总长定段数再均分：否则会出现「一段塞满 2600 字、另一段只剩零头」，
+    # 长的那段思考最久、最容易撞上输出上限，短的那段又几乎是空跑。
+    count = (len(text) + size - 1) // size
+    target = (len(text) + count - 1) // count
     out = []
     start = end = None
-    for u_start, u_end in _unit_spans(text, size):
+    for u_start, u_end in _unit_spans(text, target):
         if start is None:
             start, end = u_start, u_end
-        elif u_end - start > size:
+        elif u_end - start > target:
             out.append((start, end))
             start, end = u_start, u_end
         else:
@@ -501,37 +514,41 @@ async def fill_prompts(llm, scenes, force=False, batch=5, progress=None):
     """
     need = {}
     for i, s in enumerate(scenes):
-        not_zh = force or _weak_prompt(s.get('promptZh'), 55)
-        not_en = force or _weak_prompt(s.get('promptEn'), 140)
+        # 门槛放低：宁可少一次补写，也别为凑字数多花一轮请求
+        not_zh = force or _weak_prompt(s.get('promptZh'), 45)
+        not_en = force or _weak_prompt(s.get('promptEn'), 110)
         if not_zh or not_en:
             need[i] = (not_zh, not_en)
 
     todo = list(need)
-    filled = {}
     if not todo:
         _note(progress, '出图串检查：%d 个场景都合格，跳过补写' % len(scenes))
         return {}
     rounds = (len(todo) + batch - 1) // batch
-    _note(progress, '出图串补写：%d/%d 个场景不合格，分 %d 批串行补（每批 %d 个）'
-          % (len(todo), len(scenes), rounds, batch))
-    for k in range(0, len(todo), batch):
+    sem = asyncio.Semaphore(_concurrency(llm))
+    _note(progress, '出图串补写：%d/%d 个场景不合格，分 %d 批并发补（每批 %d 个，并发 %d）'
+          % (len(todo), len(scenes), rounds, batch, _concurrency(llm)))
+
+    async def run_batch(k):
+        """补一批，返回 {场景下标: 补到的字段}；单批失败不影响其他批。"""
         idxs = todo[k:k + batch]
         r = k // batch + 1
         body = json.dumps(_prompt_payload(scenes, idxs), ensure_ascii=False, indent=1)
-        _note(progress, '补写 %d/%d 批 · 发送场景 %s …'
-              % (r, rounds, ','.join('#%d' % (i + 1) for i in idxs)))
+        got = {}
         t0 = time.time()
-        before = len(filled)
-        try:
-            raw = await chat(llm, [
-                {'role': 'system', 'content': prompt_of(llm, 'fillSys')},
-                {'role': 'user', 'content': _fill(prompt_of(llm, 'fillUser'),
-                                                  PROMPT_LABELS['fillUser'], items=body)},
-            ], temperature=0.4)
-            data = parse_loose(raw)
-        except Exception as e:
-            _note(progress, '补写 %d/%d 批 · 失败：%s' % (r, rounds, e))
-            continue
+        async with sem:
+            _note(progress, '补写 %d/%d 批 · 发送场景 %s …'
+                  % (r, rounds, ','.join('#%d' % (i + 1) for i in idxs)))
+            try:
+                raw = await chat(llm, [
+                    {'role': 'system', 'content': prompt_of(llm, 'fillSys')},
+                    {'role': 'user', 'content': _fill(prompt_of(llm, 'fillUser'),
+                                                      PROMPT_LABELS['fillUser'], items=body)},
+                ], temperature=0.4)
+                data = parse_loose(raw)
+            except Exception as e:
+                _note(progress, '补写 %d/%d 批 · 失败：%s' % (r, rounds, e))
+                return got
         arr = data if isinstance(data, list) else (data.get('items') or data.get('scenes') or [])
         for it in arr:
             if not isinstance(it, dict):
@@ -540,15 +557,20 @@ async def fill_prompts(llm, scenes, force=False, batch=5, progress=None):
             if i not in need:
                 continue
             want_zh, want_en = need[i]
-            patch = filled.setdefault(i, {})
+            patch = got.setdefault(i, {})
             zh = _flat_text(it.get('promptZh'))
             en = _flat_text(it.get('promptEn'))
             if want_zh and not _weak_prompt(zh, 40):
                 patch['promptZh'] = zh
-            if want_en and len(en.split()) >= 25:
+            if want_en and len(en.split()) >= 20:
                 patch['promptEn'] = en
         _note(progress, '补写 %d/%d 批 · 补回 %d 个场景（%.1fs）'
-              % (r, rounds, len(filled) - before, time.time() - t0))
+              % (r, rounds, len(got), time.time() - t0))
+        return got
+
+    filled = {}
+    for part in await asyncio.gather(*[run_batch(k) for k in range(0, len(todo), batch)]):
+        filled.update(part)
     return {i: p for i, p in filled.items() if p}
 
 
@@ -559,45 +581,43 @@ async def extract_scenes(llm, chapter, character_names, progress=None):
     user_tpl = prompt_of(llm, 'sceneUser')
     spans = chunks_with_spans(content)
     _note(progress, '接口 %s · 模型 %s' % (_endpoint_name(llm), llm.get('model') or '(未填)'))
-    _note(progress, '正文 %d 字，切成 %d 段；串行调用，一段返回后才发下一段'
+    _note(progress, '正文 %d 字，切成 %d 段；并发发送，全部返回后合并'
           % (len(content), len(spans)))
-    picked = []
-    for i, (c_start, c_end) in enumerate(spans):
+
+    sem = asyncio.Semaphore(_concurrency(llm))
+
+    async def run_one(i, c_start, c_end):
+        """单段抽取，返回这一段认领的 [(场景, 段起点, 行偏移)]。"""
         chunk = content[c_start:c_end]
         numbered, line_spans = _number_lines(chunk)
         note = ''
         if len(spans) > 1:
             note = ('注意：这是本章正文的第 %d/%d 段，只处理这一段里的事件，'
                     '不要补全、不要与前文重复。\n\n' % (i + 1, len(spans)))
-        _note(progress, '第 %d/%d 段 · 发送 %d 字，等待模型返回 …'
-              % (i + 1, len(spans), len(numbered)))
-        t0 = time.time()
         user_msg = _fill(user_tpl, PROMPT_LABELS['sceneUser'],
                          title=chapter['title'], part_note=note, body=numbered, names=names)
-        # 调试：把这一段的 system / user 原样打到控制台，核对提示词实际长度
-        print('[PROMPT] 第 %d/%d 段 · system %d 字 · user %d 字\n'
-              '[PROMPT] ===== system =====\n%s\n'
-              '[PROMPT] ===== user =====\n%s\n'
-              '[PROMPT] ===== end ====='
-              % (i + 1, len(spans), len(sys_msg), len(user_msg), sys_msg, user_msg),
-              flush=True)
-        try:
-            raw = await chat(llm, [
-                {'role': 'system', 'content': sys_msg},
-                {'role': 'user', 'content': user_msg},
-            ], temperature=0.45)
-            data = parse_loose(raw)
-        except Exception as e:
-            _note(progress, '第 %d/%d 段 · 失败：%s' % (i + 1, len(spans), e))
-            raise
+        async with sem:  # 并发上限由设置里的「并发数」控制
+            _note(progress, '第 %d/%d 段 · 发送 %d 字，等待模型返回 …'
+                  % (i + 1, len(spans), len(numbered)))
+            t0 = time.time()
+            try:
+                raw = await chat(llm, [
+                    {'role': 'system', 'content': sys_msg},
+                    {'role': 'user', 'content': user_msg},
+                ], temperature=0.45)
+                data = parse_loose(raw)
+            except Exception as e:
+                _note(progress, '第 %d/%d 段 · 失败：%s' % (i + 1, len(spans), e))
+                raise
         arr = data if isinstance(data, list) else data.get('scenes', [])
-        kept = 0
-        for s in arr:
-            if s and (s.get('action') or s.get('title')):
-                picked.append((s, c_start, line_spans))
-                kept += 1
+        kept = [s for s in arr if s and (s.get('action') or s.get('title'))]
         _note(progress, '第 %d/%d 段 · 返回 %d 字，拆出 %d 个镜头（%.1fs）'
-              % (i + 1, len(spans), len(raw or ''), kept, time.time() - t0))
+              % (i + 1, len(spans), len(raw or ''), len(kept), time.time() - t0))
+        return [(s, c_start, line_spans) for s in kept]
+
+    # 各段互不依赖，并发跑；gather 保持顺序，合并出来的场景仍按原文从左到右
+    results = await asyncio.gather(*[run_one(i, a, b) for i, (a, b) in enumerate(spans)])
+    picked = [item for part in results for item in part]
 
     _note(progress, '切分完成：共 %d 个场景，开始核对出图串' % len(picked))
 
