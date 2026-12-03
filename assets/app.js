@@ -795,16 +795,49 @@ function previewImage(url, caption) {
     zoomTo(scale * Math.exp(-e.deltaY * k), px, py);
   }, { passive: false });
 
-  // 放大后按住拖动平移（鼠标 / 触摸共用 pointer 事件）
-  let drag = null, moved = false;
+  // 指针集合：单指拖动平移，双指捏合缩放（捏合时两指中点同时负责平移）
+  const pointers = new Map();          // pointerId -> 最新坐标
+  let drag = null, pinch = null, moved = false;
+
+  // 当前两指的距离，以及中点相对舞台中心的偏移
+  function pinchInfo() {
+    const [a, b] = [...pointers.values()];
+    const r = stage.getBoundingClientRect();
+    return {
+      dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+      px: (a.x + b.x) / 2 - (r.left + r.width / 2),
+      py: (a.y + b.y) / 2 - (r.top + r.height / 2),
+    };
+  }
+
   stage.addEventListener('pointerdown', e => {
-    moved = false;                       // 每次按下先清掉上次拖拽标记
-    if (scale <= 1) return;              // 未放大时不需要拖
-    drag = { x: e.clientX, y: e.clientY, tx, ty };
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     stage.setPointerCapture(e.pointerId);
-    stage.classList.add('dragging');
+    moved = false;                       // 每次按下先清掉上次拖拽标记
+    if (pointers.size === 2) {
+      // 双指捏合开始：记下起始距离，以及中点指尖下的那个像素点（缩放/平移时让它跟住中点）
+      drag = null;
+      moved = true;                      // 捏合不当作「点空白关闭」
+      const { dist, px, py } = pinchInfo();
+      pinch = { dist, scale, ux: (px - tx) / scale, uy: (py - ty) / scale };
+    } else if (pointers.size === 1 && scale > 1) {
+      drag = { x: e.clientX, y: e.clientY, tx, ty };
+      stage.classList.add('dragging');
+    }
   });
+
   stage.addEventListener('pointermove', e => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pinch && pointers.size >= 2) {
+      const { dist, px, py } = pinchInfo();
+      scale = Math.min(MAX, Math.max(MIN, pinch.scale * dist / pinch.dist));
+      tx = px - pinch.ux * scale;
+      ty = py - pinch.uy * scale;
+      clamp(); apply();
+      return;
+    }
     if (!drag) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
@@ -812,9 +845,21 @@ function previewImage(url, caption) {
     ty = drag.ty + dy;
     clamp(); apply();
   });
-  const endDrag = () => { drag = null; stage.classList.remove('dragging'); };
-  stage.addEventListener('pointerup', endDrag);
-  stage.addEventListener('pointercancel', endDrag);
+
+  const endPointer = e => {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinch = null;
+    if (pointers.size === 1) {
+      // 捏合后剩一根手指：以它当前位置作为新起点，避免画面跳一下
+      const p = [...pointers.values()][0];
+      drag = scale > 1 ? { x: p.x, y: p.y, tx, ty } : null;
+    } else if (!pointers.size) {
+      drag = null;
+      stage.classList.remove('dragging');
+    }
+  };
+  stage.addEventListener('pointerup', endPointer);
+  stage.addEventListener('pointercancel', endPointer);
 
   // 双击：未放大就放大 2 倍，已放大则复位
   stage.addEventListener('dblclick', e => {
@@ -828,8 +873,12 @@ function previewImage(url, caption) {
   pct.onclick = () => zoomTo(1);
 
   const onKey = e => { if (e.key === 'Escape') done(); };
+  // 老版 iOS Safari 会抢双指手势去缩放整页，预览期间挡掉（配合 CSS 的 touch-action: none）
+  const noPagePinch = e => e.preventDefault();
+  document.addEventListener('gesturestart', noPagePinch);
   function done() {
     document.removeEventListener('keydown', onKey);
+    document.removeEventListener('gesturestart', noPagePinch);
     mask.remove();
   }
   // 点空白处关闭；拖拽松手后浏览器会补一次 click，用 moved 忽略掉
