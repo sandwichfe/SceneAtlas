@@ -65,6 +65,18 @@ def check_deps():
     raise SystemExit(1)
 
 
+def lan_ip():
+    """取本机对外的局域网 IP，取不到返回 None。"""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            # 只用于让系统选出口网卡，不会真的发包
+            s.connect(('8.8.8.8', 80))
+            ip = s.getsockname()[0]
+        return None if ip.startswith('127.') else ip
+    except OSError:
+        return None
+
+
 def port_free(port):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(0.4)
@@ -101,13 +113,18 @@ def main():
     sys.path.insert(0, ROOT)
     port = pick_port(port)
     url = 'http://127.0.0.1:%d/' % port
+    lan = lan_ip()
 
     in_venv = sys.prefix != sys.base_prefix
     print('场景绘卷')
     print('  地址    %s' % url)
+    if lan:
+        print('  局域网  http://%s:%d/' % (lan, port))
     print('  环境    %s' % ('venv · ' + sys.prefix if in_venv else '系统 Python（未使用 venv）'))
     print('  数据    %s' % os.path.join(ROOT, 'data'))
     print('保持此窗口开启，按 Ctrl+C 停止。')
+    if lan:
+        print('其他设备连不上时，请检查 Windows 防火墙是否放行（允许“专用网络”）。')
     print('')
 
     if open_browser:
@@ -117,7 +134,8 @@ def main():
         except Exception:
             pass
 
-    uvicorn.run('server.main:app', host='127.0.0.1', port=port, log_level='warning')
+    # 0.0.0.0 允许局域网内其他设备访问
+    uvicorn.run('server.main:app', host='0.0.0.0', port=port, log_level='warning')
 
 
 if __name__ == '__main__':
