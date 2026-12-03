@@ -271,9 +271,17 @@ function renderBoard() {
     APP.boardChId = ch ? ch.id : null;
     APP.snips = [];   // 选段配图也跟着章节走，避免串到上一章
   }
-  // 等本轮卡片插入完成后还原滚动位置（手机单列刷一次就回顶会很难受）
+  // 等本轮卡片插入完成后还原滚动位置（重绘一次就回顶会很难受）
+  // 手机上列表跟着页面滚，所以换章回的是页面顶部而不是列表内部
   const keepTop = sameCh ? prevTop : 0;
-  requestAnimationFrame(() => { if (seq === APP.boardSeq) list.scrollTop = keepTop; });
+  requestAnimationFrame(() => {
+    if (seq !== APP.boardSeq) return;
+    if (PHONE_MQ.matches) {
+      if (!sameCh) window.scrollTo(0, 0);
+    } else {
+      list.scrollTop = keepTop;
+    }
+  });
 
   const hasChapters = APP.chapters.length > 0;
   $('#boardEmpty').classList.toggle('hidden', hasChapters);
@@ -2109,6 +2117,7 @@ function bind() {
       }
       APP.view = b.dataset.view;
       renderBoard();
+      if (PHONE_MQ.matches) window.scrollTo(0, 0);   // 手机上换视图回顶，别停在上一个视图的中部
     };
   });
 

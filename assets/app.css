@@ -704,11 +704,15 @@ mark.hl.on::before { color: #fff; }
     min-width: 34px; min-height: 32px; padding: 4px 8px; font-size: 15px;
   }
 
-  /* --- 布局：单列，侧栏变可收起的抽屉 --- */
-  .layout, .layout.inspecting {
-    grid-template-columns: minmax(0, 1fr);
-    transition: none;   /* 手机上动画交给抽屉自己，列宽不要过渡 */
-  }
+  /* --- 手机上交给页面整体滚动 ---
+     内部滚动容器（列表 / 正文）在移动浏览器里受地址栏收放、dvh 兼容影响，容易算错高度滚不动，
+     所以窄屏下不再用「固定高容器 + 内部滚动」，改成整页滚，顶栏吸顶。 */
+  html, body { height: auto; overflow: visible; }
+  .topbar { position: sticky; top: 0; }
+  .layout, .layout.inspecting { display: block; height: auto; }
+  .board { overflow: visible; }
+
+  /* --- 侧栏仍是从左侧滑出的抽屉，自身内部滚动 --- */
   .sidebar {
     position: fixed; top: var(--topbar-h); bottom: 0; left: 0;
     width: min(84vw, 300px); z-index: 40;
@@ -726,17 +730,19 @@ mark.hl.on::before { color: #fff; }
   .bh-meta { font-size: 11.5px; }
   #btnExtractChapter { margin-left: auto; }
 
-  /* --- 分镜 / 配图：单列，卡片整宽 --- */
+  /* --- 分镜 / 配图：单列，卡片整宽，跟着页面一起滚 --- */
   .scene-list {
     grid-template-columns: minmax(0, 1fr);
     padding: 12px 12px calc(40px + env(safe-area-inset-bottom));
     gap: 10px;
+    overflow: visible;
   }
-  .scene-list.reader-mode { padding: 0; }
-  .board-empty { inset: 140px 20px 0; }
-  /* 原文对照：上下堆叠，不做左右分栏 */
-  .reader { flex-direction: column; }
-  .reader-side { flex: 0 0 auto; max-height: 38vh; border-left: none; border-top: 1px solid var(--line); }
+  .board-empty { position: static; padding: 70px 20px 0; }
+  /* 原文对照：上下堆叠，正文整段展开，不做内部滚动 */
+  .board-reader-full, .reader { display: block; }
+  .scene-list.reader-mode { display: block; padding: 0; overflow: visible; }
+  .reader-orig { overflow: visible; padding: 12px 14px 24px; }
+  .reader-side { max-height: none; overflow: visible; border-left: none; border-top: 1px solid var(--line); }
   .board-reader { padding: 0 14px 48px; }
 
   /* --- 场景详情：整屏面板 --- */
