@@ -445,7 +445,11 @@ def image_del(iid: str):
     r = db.get_image(iid)
     db.delete_image(iid)
     if r:
-        db.recount_scene_images(r['scene_id'])
+        # 场景图和选段图分开回算，各自更新自己的封面
+        if 'snip_id' in r.keys() and r['snip_id']:
+            db.recount_snip_images(r['snip_id'])
+        else:
+            db.recount_scene_images(r['scene_id'])
     return {'ok': True}
 
 
@@ -645,6 +649,81 @@ async def generate(req: Request):
     return job
 
 
+# ---------------- snips（原文里选中一段直接出图） ----------------
+# 和分镜分开存：选段在 snips 表，图挂 images.snip_id，不写 scenes、不进出图串补写。
+
+@app.get('/api/snips')
+def snips_list(chapterId: str = None):
+    return db.list_snips(chapterId)
+
+
+@app.post('/api/snips')
+async def snips_create(req: Request):
+    body = await req.json()
+    cid = body.get('chapterId')
+    if not db.get_chapter(cid):
+        raise HTTPException(404, 'chapter not found')
+    text = (body.get('text') or '').strip()
+    if not text:
+        raise HTTPException(400, '没有选中任何文字')
+    prompt = (body.get('prompt') or '').strip()
+    if not prompt:
+        raise HTTPException(400, '提示词是空的')
+    snip = db.put_snip({
+        'id': db.new_id('sp'),
+        'chapterId': cid,
+        'srcStart': body.get('srcStart'),
+        'srcEnd': body.get('srcEnd'),
+        'text': text,
+        'prompt': prompt,
+        'promptZh': body.get('promptZh') or '',
+        'promptEn': body.get('promptEn') or '',
+    })
+    seed = body.get('seed')
+    if seed in (None, ''):
+        seed = int(time.time() * 1000) % (10 ** 15)
+    job = db.add_job(None, prompt, seed, [], snip_id=snip['id'], kind='snip')
+    return {'snip': snip, 'job': job}
+
+
+@app.post('/api/snips/{sid}/generate')
+async def snips_generate(sid: str, req: Request):
+    """同一个选段再出一张（可带改过的提示词），历史图全部保留。"""
+    snip = db.get_snip(sid)
+    if not snip:
+        raise HTTPException(404, 'snip not found')
+    body = await req.json()
+    prompt = (body.get('prompt') or snip['prompt'] or '').strip()
+    if not prompt:
+        raise HTTPException(400, '提示词是空的')
+    if body.get('prompt'):
+        snip = db.put_snip(dict(snip, prompt=prompt))
+    seed = body.get('seed')
+    if seed in (None, ''):
+        seed = int(time.time() * 1000) % (10 ** 15)
+    job = db.add_job(None, prompt, seed, [], snip_id=sid, kind='snip')
+    return {'snip': snip, 'job': job}
+
+
+@app.get('/api/snips/{sid}/images')
+def snips_images(sid: str):
+    return db.list_images(snip_id=sid)
+
+
+@app.post('/api/snips/{sid}/pick/{iid}')
+def snips_pick(sid: str, iid: str):
+    rec = db.set_snip_image(sid, iid)
+    if not rec:
+        raise HTTPException(404, 'snip not found')
+    return rec
+
+
+@app.delete('/api/snips/{sid}')
+def snips_delete(sid: str):
+    db.delete_snip(sid)
+    return {'ok': True}
+
+
 @app.get('/api/jobs/{jid}')
 def job_get(jid: str):
     j = db.get_job(jid)
@@ -759,17 +838,29 @@ async def run_job(job):
         thumb = iid + '.jpg'
         _save_thumb(path, os.path.join(db.THUMB_DIR, thumb))
 
-        rec = db.add_image({
-            'id': iid, 'scene_id': job['sceneId'], 'chapter_id': (db.get_scene(job['sceneId']) or {}).get('chapterId'),
-            'path': fname, 'thumb_path': thumb, 'prompt': job['prompt'],
-            'seed': seed_used, 'meta': meta,
-        })
+        if job.get('kind') == 'snip' and job.get('snipId'):
+            # 原文选段配图：只挂 images.snip_id，不碰 scenes，两套图互不影响
+            snip = db.get_snip(job['snipId'])
+            db.add_image({
+                'id': iid, 'scene_id': None, 'snip_id': job['snipId'],
+                'chapter_id': (snip or {}).get('chapterId'),
+                'path': fname, 'thumb_path': thumb, 'prompt': job['prompt'],
+                'seed': seed_used, 'meta': meta,
+            })
+            db.recount_snip_images(job['snipId'])
+        else:
+            db.add_image({
+                'id': iid, 'scene_id': job['sceneId'],
+                'chapter_id': (db.get_scene(job['sceneId']) or {}).get('chapterId'),
+                'path': fname, 'thumb_path': thumb, 'prompt': job['prompt'],
+                'seed': seed_used, 'meta': meta,
+            })
 
-        scene = db.get_scene(job['sceneId'])
-        if scene:
-            scene['latestImageId'] = iid
-            scene['imageCount'] = (scene.get('imageCount') or 0) + 1
-            db.put_scene(scene)
+            scene = db.get_scene(job['sceneId'])
+            if scene:
+                scene['latestImageId'] = iid
+                scene['imageCount'] = (scene.get('imageCount') or 0) + 1
+                db.put_scene(scene)
 
         db.update_job(jid, status='done', stage='完成', image_id=iid)
     except Canceled:

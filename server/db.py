@@ -93,6 +93,23 @@ CREATE TABLE IF NOT EXISTS images (
   meta TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_images_scene ON images(scene_id);
+-- 选段配图：原文里随手选的一段文字，和分镜是两套东西，不共用 scenes
+CREATE TABLE IF NOT EXISTS snips (
+  id TEXT PRIMARY KEY,
+  book_id TEXT,
+  chapter_id TEXT,
+  src_start INTEGER,
+  src_end INTEGER,
+  text TEXT,
+  prompt TEXT,
+  prompt_zh TEXT,
+  prompt_en TEXT,
+  latest_image_id TEXT,
+  image_count INTEGER,
+  created_at INTEGER,
+  updated_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_snips_chapter ON snips(chapter_id);
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
   scene_id TEXT,
@@ -129,8 +146,17 @@ def init():
         have = {r[1] for r in c.execute('PRAGMA table_info(characters)')}
         if 'prompt_zh' not in have:
             c.execute('ALTER TABLE characters ADD COLUMN prompt_zh TEXT')
+        # 选段配图：图片与任务都要能挂到 snip 上，和场景二选一
+        have = {r[1] for r in c.execute('PRAGMA table_info(images)')}
+        if 'snip_id' not in have:
+            c.execute('ALTER TABLE images ADD COLUMN snip_id TEXT')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_images_snip ON images(snip_id)')
+        have = {r[1] for r in c.execute('PRAGMA table_info(jobs)')}
+        for col, kind in (('snip_id', 'TEXT'), ('kind', 'TEXT')):
+            if col not in have:
+                c.execute('ALTER TABLE jobs ADD COLUMN %s %s' % (col, kind))
         # 多作品：老库补 book_id 列，再把没有归属的旧数据挂到第一本书上
-        for table in ('chapters', 'scenes', 'characters', 'images'):
+        for table in ('chapters', 'scenes', 'characters', 'images', 'snips'):
             have = {r[1] for r in c.execute('PRAGMA table_info(%s)' % table)}
             if 'book_id' not in have:
                 c.execute('ALTER TABLE %s ADD COLUMN book_id TEXT' % table)
@@ -161,7 +187,7 @@ def _ensure_book(c):
     if cur not in ids:
         cur = ids[0]
     # 历史数据（或异常写入）没有 book_id 的，归到当前书
-    for table in ('chapters', 'scenes', 'characters', 'images'):
+    for table in ('chapters', 'scenes', 'characters', 'images', 'snips'):
         c.execute("UPDATE %s SET book_id=? WHERE book_id IS NULL OR book_id=''" % table, (cur,))
     c.execute("INSERT INTO meta (k, v) VALUES ('currentBook', ?) "
               "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (json.dumps(cur),))
@@ -323,11 +349,15 @@ def delete_book(bid):
     delete_characters(bid)
     with conn() as c:
         sids = [r['id'] for r in c.execute('SELECT id FROM scenes WHERE book_id=?', (bid,))]
+        pids = [r['id'] for r in c.execute('SELECT id FROM snips WHERE book_id=?', (bid,))]
         c.execute('DELETE FROM scenes WHERE book_id=?', (bid,))
+        c.execute('DELETE FROM snips WHERE book_id=?', (bid,))
         c.execute('DELETE FROM chapters WHERE book_id=?', (bid,))
         c.execute('DELETE FROM images WHERE book_id=?', (bid,))
         if sids:
             c.execute('DELETE FROM jobs WHERE scene_id IN (%s)' % ','.join('?' * len(sids)), sids)
+        if pids:
+            c.execute('DELETE FROM jobs WHERE snip_id IN (%s)' % ','.join('?' * len(pids)), pids)
         c.execute('DELETE FROM books WHERE id=?', (bid,))
     if not list_books():
         create_book('未命名作品')
@@ -363,10 +393,14 @@ def replace_chapters(items):
     purge_images(bid)
     with conn() as c:
         sids = [r['id'] for r in c.execute('SELECT id FROM scenes WHERE book_id=?', (bid,))]
+        pids = [r['id'] for r in c.execute('SELECT id FROM snips WHERE book_id=?', (bid,))]
         c.execute('DELETE FROM scenes WHERE book_id=?', (bid,))
+        c.execute('DELETE FROM snips WHERE book_id=?', (bid,))
         c.execute('DELETE FROM chapters WHERE book_id=?', (bid,))
         if sids:
             c.execute('DELETE FROM jobs WHERE scene_id IN (%s)' % ','.join('?' * len(sids)), sids)
+        if pids:
+            c.execute('DELETE FROM jobs WHERE snip_id IN (%s)' % ','.join('?' * len(pids)), pids)
         for i, ch in enumerate(items):
             c.execute(
                 'INSERT INTO chapters (id, book_id, idx, title, content, words) VALUES (?,?,?,?,?,?)',
@@ -382,6 +416,7 @@ def clear_chapters():
     purge_images(bid)
     with conn() as c:
         c.execute('DELETE FROM scenes WHERE book_id=?', (bid,))
+        c.execute('DELETE FROM snips WHERE book_id=?', (bid,))
         c.execute('DELETE FROM chapters WHERE book_id=?', (bid,))
 
 
@@ -645,9 +680,11 @@ def get_character_row(cid):
 # ---------------- images ----------------
 
 def image_out(r, url_prefix='/api/images'):
+    keys = r.keys()
     return {
         'id': r['id'], 'sceneId': r['scene_id'], 'chapterId': r['chapter_id'],
-        'bookId': r['book_id'] if 'book_id' in r.keys() else None,
+        'snipId': r['snip_id'] if 'snip_id' in keys else None,
+        'bookId': r['book_id'] if 'book_id' in keys else None,
         'prompt': r['prompt'] or '', 'seed': r['seed'] or 0,
         'createdAt': r['created_at'] or 0,
         'meta': _loads(r['meta'], {}),
@@ -680,9 +717,12 @@ def get_image(img_id):
     return r
 
 
-def list_images(scene_id=None):
+def list_images(scene_id=None, snip_id=None):
     with conn() as c:
-        if scene_id:
+        if snip_id:
+            rows = c.execute('SELECT * FROM images WHERE snip_id=? ORDER BY created_at DESC',
+                             (snip_id,)).fetchall()
+        elif scene_id:
             rows = c.execute('SELECT * FROM images WHERE scene_id=? ORDER BY created_at DESC', (scene_id,)).fetchall()
         else:
             rows = c.execute('SELECT * FROM images WHERE book_id=? ORDER BY created_at DESC',
@@ -703,25 +743,122 @@ def delete_image(img_id):
     return r
 
 
+# ---------------- snips（原文选段配图） ----------------
+# 和分镜完全分开：选段不进 scenes，图挂在 images.snip_id 上。
+
+def snip_out(r):
+    return {
+        'id': r['id'],
+        'chapterId': r['chapter_id'],
+        'srcStart': r['src_start'],
+        'srcEnd': r['src_end'],
+        'text': r['text'] or '',
+        'prompt': r['prompt'] or '',
+        'promptZh': r['prompt_zh'] or '',
+        'promptEn': r['prompt_en'] or '',
+        'latestImageId': r['latest_image_id'],
+        'imageCount': r['image_count'] or 0,
+        'createdAt': r['created_at'] or 0,
+    }
+
+
+def list_snips(chapter_id=None):
+    """某一章的选段；不给章节就列当前这本书的全部。"""
+    with conn() as c:
+        if chapter_id:
+            rows = c.execute('SELECT * FROM snips WHERE chapter_id=? ORDER BY src_start',
+                             (chapter_id,)).fetchall()
+        else:
+            rows = c.execute('SELECT * FROM snips WHERE book_id=? ORDER BY chapter_id, src_start',
+                             (current_book_id(),)).fetchall()
+    return [snip_out(r) for r in rows]
+
+
+def get_snip(sid):
+    with conn() as c:
+        r = c.execute('SELECT * FROM snips WHERE id=?', (sid,)).fetchone()
+    return snip_out(r) if r else None
+
+
+def put_snip(s):
+    """新建或更新一个选段，返回最新记录。"""
+    now = _now()
+    vals = {
+        'chapter_id': s.get('chapterId'),
+        'src_start': s.get('srcStart'),
+        'src_end': s.get('srcEnd'),
+        'text': s.get('text') or '',
+        'prompt': s.get('prompt') or '',
+        'prompt_zh': s.get('promptZh') or '',
+        'prompt_en': s.get('promptEn') or '',
+        'updated_at': now,
+    }
+    with conn() as c:
+        exists = c.execute('SELECT 1 FROM snips WHERE id=?', (s['id'],)).fetchone()
+        if exists:
+            c.execute('UPDATE snips SET %s WHERE id=?' % ','.join('%s=?' % k for k in vals),
+                      list(vals.values()) + [s['id']])
+        else:
+            vals['id'] = s['id']
+            vals['book_id'] = s.get('bookId') or current_book_id()
+            vals['created_at'] = now
+            cols = list(vals.keys())
+            c.execute('INSERT INTO snips (%s) VALUES (%s)' % (
+                ','.join(cols), ','.join('?' * len(cols))), [vals[k] for k in cols])
+    touch_book()
+    return get_snip(s['id'])
+
+
+def delete_snip(sid):
+    """删选段，连带它的图和任务。"""
+    with conn() as c:
+        iids = [r['id'] for r in c.execute('SELECT id FROM images WHERE snip_id=?', (sid,))]
+    for iid in iids:
+        delete_image(iid)
+    with conn() as c:
+        c.execute('DELETE FROM jobs WHERE snip_id=?', (sid,))
+        c.execute('DELETE FROM snips WHERE id=?', (sid,))
+
+
+def recount_snip_images(snip_id):
+    with conn() as c:
+        rows = c.execute('SELECT id FROM images WHERE snip_id=? ORDER BY created_at DESC',
+                         (snip_id,)).fetchall()
+        latest = rows[0]['id'] if rows else None
+        c.execute('UPDATE snips SET image_count=?, latest_image_id=? WHERE id=?',
+                  (len(rows), latest, snip_id))
+
+
+def set_snip_image(snip_id, img_id):
+    """挑定展示用哪张图（重生成会累积历史，这里只换封面）。"""
+    with conn() as c:
+        c.execute('UPDATE snips SET latest_image_id=? WHERE id=?', (img_id, snip_id))
+        r = c.execute('SELECT * FROM snips WHERE id=?', (snip_id,)).fetchone()
+    return snip_out(r) if r else None
+
+
 # ---------------- jobs ----------------
 
 def job_out(r):
+    keys = r.keys()
     return {
         'id': r['id'], 'sceneId': r['scene_id'], 'status': r['status'],
+        'snipId': r['snip_id'] if 'snip_id' in keys else None,
+        'kind': r['kind'] if 'kind' in keys else 'scene',
         'stage': r['stage'] or '', 'error': r['error'] or '',
         'imageId': r['image_id'], 'prompt': r['prompt'] or '', 'seed': r['seed'],
         'createdAt': r['created_at'], 'updatedAt': r['updated_at'],
     }
 
 
-def add_job(scene_id, prompt, seed, ref_ids):
+def add_job(scene_id, prompt, seed, ref_ids, snip_id=None, kind='scene'):
     jid = new_id('job')
     now = int(time.time() * 1000)
     with conn() as c:
         c.execute(
-            'INSERT INTO jobs (id, scene_id, status, stage, prompt, seed, ref_ids, created_at, updated_at) '
-            'VALUES (?,?,?,?,?,?,?,?,?)',
-            (jid, scene_id, 'queued', '排队中', prompt, seed,
+            'INSERT INTO jobs (id, scene_id, snip_id, kind, status, stage, prompt, seed, ref_ids, '
+            'created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            (jid, scene_id, snip_id, kind, 'queued', '排队中', prompt, seed,
              json.dumps(ref_ids or []), now, now),
         )
         r = c.execute('SELECT * FROM jobs WHERE id=?', (jid,)).fetchone()

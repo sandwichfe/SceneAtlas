@@ -13,6 +13,7 @@ const APP = {
   boardSeq: 0,     // 右侧渲染序号：异步填内容时用来丢弃过期结果
   boardChId: null, // 右侧上一次渲染的是哪一章：换章时把滚动条拉回顶部
   curScene: null,
+  snips: [],       // 当前章节的「原文选段配图」，和分镜 scenes 是两套
   urlCache: new Map(),
   latestImg: new Map(),
   busy: false,
@@ -246,6 +247,7 @@ function jumpChapter(delta) {
 /* 右侧现在该显示什么：手动切过就听用户的，否则有分镜看分镜、没分镜铺原文 */
 function boardViewOf(hasScenes) {
   if (APP.view === 'text') return 'text';
+  if (APP.view === 'snips') return 'snips';
   return hasScenes ? 'scenes' : 'text';
 }
 
@@ -264,6 +266,7 @@ function renderBoard() {
   if (APP.boardChId !== (ch && ch.id)) {
     list.scrollTop = 0;
     APP.boardChId = ch ? ch.id : null;
+    APP.snips = [];   // 选段配图也跟着章节走，避免串到上一章
   }
 
   const hasChapters = APP.chapters.length > 0;
@@ -298,6 +301,11 @@ function renderBoard() {
     list.classList.toggle('plain', ss.length === 0);
     list.classList.toggle('reader-mode', ss.length > 0);
     renderBoardText(list, ch, ss, seq);
+    return;
+  }
+
+  if (view === 'snips') {
+    renderSnipGrid(list, ch, seq);
     return;
   }
 
@@ -342,7 +350,7 @@ async function renderBoardText(host, ch, ss, seq) {
         <span>${text ? '本章还没抽场景，先读原文' : '没有取到本章原文，重新导入一次这本书试试'}</span>
         ${text ? `<span class="br-meta">${ch.words || text.length} 字</span>` : ''}
       </div>
-      <div class="br-body">${esc(text)}</div>`;
+      <div class="br-body" data-s="0">${esc(text)}</div>`;
     host.innerHTML = '';
     host.appendChild(view);
     return;
@@ -1209,18 +1217,20 @@ function renderReader(body, ch, scenes, data) {
   hits.forEach((x, k) => {
     const bStart = Math.max(pos, bandStart[k]);
     const bEnd = Math.max(bStart, bandEnd[k]);
-    if (bStart > pos) html += esc(content.slice(pos, bStart));
+    // data-s 记的是这段文字在整章里的起点，选中生图靠它换算字符偏移
+    if (bStart > pos) html += `<span class="seg" data-s="${pos}">${esc(content.slice(pos, bStart))}</span>`;
     const mid = content.slice(bStart, bEnd);
     const ms = Math.max(0, Math.min(x.a.start - bStart, mid.length));
     const me = Math.max(ms, Math.min(x.a.end - bStart, mid.length));
-    html += `<span class="band" data-sid="${x.s.id}">`
+    // 行号走 CSS ::before（data-no），DOM 里只剩原文，选区偏移才不会算错
+    html += `<span class="band" data-s="${bStart}" data-sid="${x.s.id}">`
       + esc(mid.slice(0, ms))
-      + `<mark class="hl" data-sid="${x.s.id}"><span class="hl-no">${x.no}</span>${esc(mid.slice(ms, me))}</mark>`
+      + `<mark class="hl" data-sid="${x.s.id}" data-no="${x.no}">${esc(mid.slice(ms, me))}</mark>`
       + esc(mid.slice(me))
       + '</span>';
     pos = bEnd;
   });
-  if (pos < content.length) html += esc(content.slice(pos));
+  if (pos < content.length) html += `<span class="seg" data-s="${pos}">${esc(content.slice(pos))}</span>`;
 
   const rows = hits.map(x => `
     <div class="reader-row" data-sid="${x.s.id}">
@@ -1265,6 +1275,239 @@ function renderReader(body, ch, scenes, data) {
   });
   markEls.forEach(mk => { mk.onclick = () => activate(mk.dataset.sid, mk); });
   if (markEls.length) activate(markEls[0].dataset.sid, markEls[0]);
+}
+
+/* ============ 原文选段配图（和分镜分开存、分开看） ============ */
+
+async function refreshSnips(chapterId) {
+  const cid = chapterId || (APP.curChapter && APP.curChapter.id);
+  if (!cid) { APP.snips = []; return []; }
+  try {
+    APP.snips = (await API.listSnips(cid)) || [];
+  } catch (e) {
+    APP.snips = [];
+  }
+  return APP.snips;
+}
+
+// 把 DOM 选区换算成整章字符位置：靠渲染时打的 data-s
+function offsetIn(root, node, offset) {
+  const holder = node.nodeType === 1 ? node : node.parentElement;
+  const seg = holder && holder.closest('[data-s]');
+  if (!seg || !root.contains(seg)) return null;
+  const pre = document.createRange();
+  pre.selectNodeContents(seg);
+  try {
+    pre.setEnd(node, offset);
+  } catch (e) {
+    return null;
+  }
+  return (+seg.dataset.s || 0) + pre.toString().length;
+}
+
+function readSelection() {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+  const range = sel.getRangeAt(0);
+  const holder = range.startContainer.nodeType === 1
+    ? range.startContainer : range.startContainer.parentElement;
+  const root = holder && holder.closest('.reader-orig, .br-body');
+  if (!root) return null;
+  const a = offsetIn(root, range.startContainer, range.startOffset);
+  const b = offsetIn(root, range.endContainer, range.endOffset);
+  const text = String(range.toString() || '').replace(/\s+/g, ' ').trim();
+  if (a == null || b == null || b <= a || !text) return null;
+  return { start: Math.min(a, b), end: Math.max(a, b), text: text, rect: range.getBoundingClientRect() };
+}
+
+function hideSnipFab() {
+  const fab = $('#snipFab');
+  if (fab) fab.classList.add('hidden');
+}
+
+function showSnipFab(info, at) {
+  let fab = $('#snipFab');
+  if (!fab) {
+    fab = el('button', 'snip-fab', '生图');
+    fab.id = 'snipFab';
+    fab.title = '用选中的这段原文单独出图（与分镜分开保存）';
+    document.body.appendChild(fab);
+  }
+  fab.onmousedown = e => e.preventDefault();   // 按下按钮别把选区弄丢
+  fab.onclick = () => {
+    hideSnipFab();
+    openSnipPanel(info);
+  };
+  // 贴着鼠标右下方出现；靠近视口边缘就翻到另一侧，别跑出屏幕
+  const x = (at && at.x) || info.rect.right || 0;
+  const y = (at && at.y) || info.rect.bottom || 0;
+  const w = 62, h = 30, gap = 10;
+  const left = x + gap + w > window.innerWidth ? Math.max(8, x - gap - w) : x + gap;
+  const top = y + gap + h > window.innerHeight ? Math.max(8, y - gap - h) : y + gap;
+  fab.style.left = left + 'px';
+  fab.style.top = top + 'px';
+  fab.classList.remove('hidden');
+}
+
+// 选中后先让模型写一版中英出图串，用户确认或改完再下单
+function openSnipPanel(info) {
+  const m = openModal('选中这段生图', `
+    <div class="note">选段 ${info.text.length} 字 · 这张图单独保存，不会进分镜列表。</div>
+    <div class="snip-quote">${esc(info.text)}</div>
+    <div class="mfield">
+      <label>出图提示词<span class="lab-hint">不会自动调模型，点按钮才写；也可以自己填</span></label>
+      <button class="mini-btn" id="snipAi" style="align-self:flex-start;">AI 写提示词</button>
+    </div>
+    <div class="mfield"><label>中文出图串</label><textarea id="snipZh" rows="4" placeholder="留空就只用另一种语言的串"></textarea></div>
+    <div class="mfield"><label>英文出图串</label><textarea id="snipEn" rows="4" placeholder="留空就只用另一种语言的串"></textarea></div>
+  `, [
+    { text: '取消', act: closeModal },
+    { text: '出图', primary: true, act: async (box) => {
+      const zh = box.querySelector('#snipZh').value.trim();
+      const en = box.querySelector('#snipEn').value.trim();
+      const use = isZh() ? (zh || en) : (en || zh);
+      if (!use) { toast('提示词是空的，点「AI 写提示词」或自己填一条', 'err'); return; }
+      const btn = box.querySelector('.modal-foot .btn.primary');
+      btn.disabled = true;
+      btn.textContent = '出图中…';
+      try {
+        const res = await API.createSnip({
+          chapterId: APP.curChapter.id,
+          srcStart: info.start, srcEnd: info.end, text: info.text,
+          prompt: withStyle(use), promptZh: zh, promptEn: en,
+        });
+        await API.waitJob(res.job.id, j => { btn.textContent = j.stage || '出图中…'; });
+        await refreshSnips();
+        closeModal();
+        if (APP.view === 'snips') renderBoard();
+        toast('已生成，切到「配图」可以看', 'ok');
+      } catch (e) {
+        btn.disabled = false;
+        btn.textContent = '出图';
+        toast(e.message, 'err');
+      }
+    } },
+  ]);
+
+  // 只有点了「AI 写提示词」才请求模型；不点就纯手工填，直接出图
+  const aiBtn = m.querySelector('#snipAi');
+  aiBtn.onclick = async () => {
+    aiBtn.disabled = true;
+    aiBtn.textContent = '写提示词中…';
+    try {
+      const res = await API.previewPrompts(info.text, 1);
+      const it = (res && res.items && res.items[0]) || {};   // 接口返回的是 {items:[...]}
+      m.querySelector('#snipZh').value = it.promptZh || '';
+      m.querySelector('#snipEn').value = it.promptEn || '';
+      if (!it.promptZh && !it.promptEn) toast('模型没写出提示词，自己填一条吧', 'err');
+    } catch (e) {
+      toast('提示词没写出来：' + e.message, 'err');
+    } finally {
+      aiBtn.disabled = false;
+      aiBtn.textContent = 'AI 写提示词';
+    }
+  };
+}
+
+// 配图视图：本章所有选段 + 出的图
+async function renderSnipGrid(host, ch, seq) {
+  const alive = () => seq === APP.boardSeq;
+  host.innerHTML = '<div class="note">读取配图…</div>';
+  let items = [];
+  try {
+    items = (await API.listSnips(ch.id)) || [];
+  } catch (e) {
+    if (alive()) host.innerHTML = `<div class="note err">配图没取到：${esc(e.message)}</div>`;
+    return;
+  }
+  APP.snips = items;
+  if (!alive()) return;
+  if (!items.length) {
+    host.innerHTML = '<div class="note">这一章还没有选段配图。切到「原文」，用鼠标选中一段文字，点浮出的「生图」。</div>';
+    return;
+  }
+  host.innerHTML = '';
+  items.forEach((sp, i) => {
+    const card = el('article', 'scene-card snip-card');
+    card.innerHTML = `
+      <div class="sc-thumb">${sp.latestImageId ? '' : '<span class="ph">选段</span>'}</div>
+      <div class="sc-body">
+        <h4 class="sc-title"><span class="no">${String(i + 1).padStart(2, '0')}</span>${esc(sp.text.slice(0, 12))}</h4>
+        <p class="sc-action">${esc(sp.text.slice(0, 120))}${sp.text.length > 120 ? '…' : ''}</p>
+        <div class="sc-tags">
+          <span class="tag">${sp.imageCount || 0} 张图</span>
+          <span class="tag shot">第 ${sp.srcStart == null ? '?' : sp.srcStart} 字起</span>
+        </div>
+      </div>`;
+    if (sp.latestImageId) {
+      const img = el('img');
+      img.src = '/api/images/' + sp.latestImageId + '/thumb';
+      img.loading = 'lazy';
+      const ph = card.querySelector('.ph');
+      if (ph) ph.remove();
+      card.querySelector('.sc-thumb').appendChild(img);
+    }
+    card.onclick = () => openSnipDetail(sp);
+    host.appendChild(card);
+  });
+}
+
+async function openSnipDetail(sp) {
+  let imgs = [];
+  try { imgs = (await API.snipImages(sp.id)) || []; } catch (e) { /* 忽略 */ }
+  const box = openModal('选段配图', `
+    <div class="note">选段 ${sp.text.length} 字 · 共 ${imgs.length} 张图</div>
+    <div class="snip-quote">${esc(sp.text)}</div>
+    <div class="mfield"><label>提示词 · 改完点「再出一张」</label><textarea id="snipEdit" rows="4">${esc(sp.prompt)}</textarea></div>
+    <div class="snip-shots">${imgs.map(im => `
+      <div class="snip-shot">
+        <img src="${im.thumbUrl}" alt="">
+        <button class="mini-btn" data-pick="${im.id}" ${sp.latestImageId === im.id ? 'disabled' : ''}>
+          ${sp.latestImageId === im.id ? '当前使用' : '用这张'}
+        </button>
+      </div>`).join('') || '<div class="note">还没出图</div>'}</div>
+  `, [
+    { text: '删除选段', act: async () => {
+      try {
+        await API.deleteSnip(sp.id);
+        await refreshSnips();
+        closeModal();
+        renderBoard();
+        toast('已删除', 'ok');
+      } catch (e) { toast(e.message, 'err'); }
+    } },
+    { text: '再出一张', primary: true, act: async (box2) => {
+      const prompt = box2.querySelector('#snipEdit').value.trim();
+      if (!prompt) { toast('提示词是空的', 'err'); return; }
+      const btn = box2.querySelector('.modal-foot .btn.primary');
+      btn.disabled = true;
+      btn.textContent = '出图中…';
+      try {
+        const res = await API.generateSnip(sp.id, { prompt: prompt });
+        await API.waitJob(res.job.id, j => { btn.textContent = j.stage || '出图中…'; });
+        await refreshSnips();
+        closeModal();
+        renderBoard();
+        toast('已生成', 'ok');
+      } catch (e) {
+        btn.disabled = false;
+        btn.textContent = '再出一张';
+        toast(e.message, 'err');
+      }
+    } },
+  ]);
+
+  // 「用这张」：只改展示用的那张，历史图都留着
+  box.querySelectorAll('[data-pick]').forEach(b => {
+    b.onclick = async () => {
+      try {
+        await API.pickSnipImage(sp.id, b.dataset.pick);
+        await refreshSnips();
+        closeModal();
+        renderBoard();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  });
 }
 
 /* ============ 提示词台（粘正文直接生成提示词，不落库） ============ */
@@ -1740,6 +1983,21 @@ function bind() {
       APP.view = b.dataset.view;
       renderBoard();
     };
+  });
+
+  // 原文里用鼠标选中一段文字 → 在鼠标旁浮出「生图」按钮（只在原文区域里生效）
+  document.addEventListener('mouseup', e => {
+    if (e.target.closest && e.target.closest('#snipFab')) return;
+    const at = { x: e.clientX, y: e.clientY };   // 事件对象留到 rAF 之后用，先存下来
+    requestAnimationFrame(() => {
+      const info = readSelection();
+      if (info) showSnipFab(info, at);
+      else hideSnipFab();
+    });
+  });
+  document.addEventListener('mousedown', e => {
+    if (e.target.closest && e.target.closest('#snipFab')) return;
+    hideSnipFab();
   });
   $('#btnExtractChapter').onclick = () => {
     if (!APP.curChapter) return;

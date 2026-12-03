@@ -51,6 +51,14 @@ const API = (() => {
     },
 
     generate: (payload) => call('/api/generate', JSON_OPTS('POST', payload)),
+
+    // 原文选段配图：和分镜是两套数据，接口也分开
+    listSnips: (chapterId) => call('/api/snips' + (chapterId ? '?chapterId=' + encodeURIComponent(chapterId) : '')),
+    createSnip: (payload) => call('/api/snips', JSON_OPTS('POST', payload)),
+    generateSnip: (sid, payload) => call('/api/snips/' + sid + '/generate', JSON_OPTS('POST', payload || {})),
+    snipImages: (sid) => call('/api/snips/' + sid + '/images'),
+    pickSnipImage: (sid, iid) => call('/api/snips/' + sid + '/pick/' + iid, JSON_OPTS('POST', {})),
+    deleteSnip: (sid) => call('/api/snips/' + sid, { method: 'DELETE' }),
     getJob: (id) => call('/api/jobs/' + id),
     cancelJob: (id) => call('/api/jobs/' + id + '/cancel', { method: 'POST' }),
 

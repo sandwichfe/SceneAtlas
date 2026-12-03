@@ -425,11 +425,13 @@ mark.hl {
   padding: 1px 0; box-shadow: inset 0 -1px 0 rgba(138,90,43,.45); cursor: pointer;
 }
 mark.hl.on { background: var(--accent); color: #fff; box-shadow: none; }
-mark.hl .hl-no {
+/* 行号走伪元素：DOM 里只留原文，选中生图换算字符偏移时才不会把行号算进去 */
+mark.hl::before {
+  content: attr(data-no);
   font-family: var(--mono); font-size: 9.5px; vertical-align: super;
   color: var(--accent); margin: 0 2px 0 1px;
 }
-mark.hl.on .hl-no { color: #fff; }
+mark.hl.on::before { color: #fff; }
 .reader-side { flex: 0 0 320px; min-height: 0; overflow-y: auto; background: var(--panel-2); border-left: 1px solid var(--line); }
 .reader-row {
   display: flex; gap: 8px; padding: 9px 12px; cursor: pointer;
@@ -441,6 +443,28 @@ mark.hl.on .hl-no { color: #fff; }
 .reader-row .tx { min-width: 0; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
 .reader-row .tx b { display: block; font-size: 12.5px; font-weight: 600; color: var(--ink); margin-bottom: 2px; }
 .reader-row.miss .tx b { color: var(--danger); }
+
+/* ---------- 原文选段配图 ---------- */
+/* 原文里选中一段后浮出的小按钮 */
+.snip-fab {
+  position: fixed; z-index: 120;
+  padding: 6px 14px; border-radius: 999px;
+  border: 1px solid var(--accent); background: var(--accent); color: #fff;
+  font-size: 12px; font-weight: 600; letter-spacing: .3px;
+  box-shadow: 0 8px 22px -10px rgba(20,16,10,.6);
+}
+.snip-fab.hidden { display: none; }
+/* 弹窗里回显的选中原文 */
+.snip-quote {
+  max-height: 140px; overflow: auto;
+  padding: 10px 12px; border-radius: 8px;
+  background: var(--panel-2); border: 1px solid var(--line);
+  font-size: 12.5px; line-height: 1.7; color: var(--ink-2);
+  white-space: pre-wrap; word-break: break-word;
+}
+.snip-shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.snip-shot { display: flex; flex-direction: column; gap: 6px; }
+.snip-shot img { width: 100%; border-radius: 8px; border: 1px solid var(--line); display: block; }
 .modal-head {
   padding: 15px 18px; border-bottom: 1px solid var(--line);
   display: flex; align-items: center; justify-content: space-between;
