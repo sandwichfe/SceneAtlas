@@ -2801,6 +2801,7 @@ function openPromptLab() {
     </div>
 
     <div class="set-pane on" data-pane="make">
+    <div id="plLast" class="pl-last hidden"></div>
     <div class="pl-direct">
       <textarea id="plPrompt" rows="7" spellcheck="false" placeholder="例：cinematic still, a lone woman on a rainy rooftop at night, neon reflections, 35mm"></textarea>
       <button id="plGen" class="btn primary">出图</button>
@@ -2819,7 +2820,6 @@ function openPromptLab() {
       <div class="mfield"><label>工作流 · 模板库里的名字</label><select id="plWf"></select></div>
     </div>
     <div class="note">尺寸和工作流只作用于这里的出图，不动「设置」里的全局值；选模板会连带用它的模型 / 步数 / CFG / 采样器。提示词原样送出，不拼风格词；出的图只留在本作品的「出图历史」，不进分镜、不进选段配图。Ctrl / ⌘ + Enter 也能出图。</div>
-    <div id="plLast" class="pl-last hidden"></div>
     </div>
 
     <div class="set-pane" data-pane="hist">
@@ -2883,7 +2883,15 @@ function openPromptLab() {
     b.onclick = () => switchTab(b.dataset.tab);
   });
 
-  // 本次出图：结果直接铺在下面，不用再去历史里翻；点击看大图
+  // 下载原图：文件名带上 seed，事后回看参数时好对
+  function downloadImg(im) {
+    const a = document.createElement('a');
+    a.href = im.url;
+    a.download = '出图_' + (im.seed || im.id) + '.png';
+    a.click();
+  }
+
+  // 本次出图：结果直接铺在提示词上面，不用再去历史里翻；点击看大图
   let lastId = '';
   function paintLast(im) {
     lastId = im ? im.id : '';
@@ -2900,6 +2908,7 @@ function openPromptLab() {
       <div class="pl-last-acts">
         <button class="mini-btn" data-last="again">再来一张</button>
         <button class="mini-btn" data-last="copy">复制出图词</button>
+        <button class="mini-btn" data-last="dl">下载</button>
         <button class="mini-btn" data-last="hist">到出图历史</button>
       </div>`;
     lastBox.querySelector('.pl-last-img').onclick = () => previewImage(im.url, im.prompt || '自定义出图');
@@ -2907,6 +2916,7 @@ function openPromptLab() {
       b.onclick = () => {
         const act = b.dataset.last;
         if (act === 'copy') copyText(im.prompt);
+        else if (act === 'dl') downloadImg(im);
         else if (act === 'again') genBtn.click();
         else if (act === 'hist') switchTab('hist');
       };
@@ -2939,6 +2949,7 @@ function openPromptLab() {
         </div>
         <div class="pl-hist-acts">
           <button class="mini-btn" data-copy="${im.id}" title="复制出图词">复制</button>
+          <button class="mini-btn" data-dl="${im.id}" title="下载原图">下载</button>
           <button class="mini-btn pl-hist-del" data-del="${im.id}" title="删除这张">✕</button>
         </div>
       </div>`).join('')}</div>`;
@@ -2961,6 +2972,13 @@ function openPromptLab() {
         e.stopPropagation();
         const im = histImgs.find(x => x.id === btn.dataset.copy);
         if (im) copyText(im.prompt);
+      };
+    });
+    hist.querySelectorAll('[data-dl]').forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        const im = histImgs.find(x => x.id === btn.dataset.dl);
+        if (im) downloadImg(im);
       };
     });
     hist.querySelectorAll('[data-del]').forEach(btn => {
@@ -3009,7 +3027,7 @@ function openPromptLab() {
       await loadHistory();
       const fresh = histImgs.find(x => x.id === (done && done.imageId)) || histImgs[0];
       paintLast(fresh);
-      lastBox.scrollIntoView({ block: 'nearest' });
+      lastBox.scrollIntoView({ block: 'start' });   // 结果卡在顶部，出完直接滚过去看
       toast('已生成，存入出图历史', 'ok');
     } catch (e) {
       toast(e.message, 'err');

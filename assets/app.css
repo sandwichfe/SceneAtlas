@@ -845,10 +845,11 @@ mark.hl.on::before { color: #fff; }
 .pl-hist-acts { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
 .pl-hist-del:hover { background: #fdf3f2; color: var(--danger); }
 
-/* 本次出图：结果卡，图直接铺开，点一下看大图 */
+/* 本次出图：结果卡（在提示词框上面），图直接铺开，点一下看大图 */
 .pl-last {
   display: flex; flex-direction: column; gap: 7px;
-  padding-top: 10px; border-top: 1px solid var(--line);
+  padding: 8px 8px 6px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel-2);
 }
 .pl-last-head {
   display: flex; align-items: baseline; justify-content: space-between;
