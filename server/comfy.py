@@ -480,3 +480,28 @@ async def interrupt(url, headers=None):
         await _call('POST', url, '/interrupt', headers, timeout=10)
     except Exception:
         pass
+
+
+def friendly_net_error(err, url, label='ComfyUI'):
+    """把 httpx 的底层连接错误翻译成人话；label 是后端的名字（ComfyUI / OpenAI 图像接口）。
+
+    放在这里是因为翻译要用的异常链在 err_chain，出图 worker 与 ComfyUI 相关的接口都走它。
+    """
+    msg = str(err)
+    low = msg.lower()
+    # 控制台留一行原始异常（带完整异常链），排查时不用猜是哪层报的
+    print('[net] %s %s · %s' % (label, url, err_chain(err)), flush=True)
+    if '401' in msg or '403' in msg or 'unauthorized' in low or 'forbidden' in low:
+        return ('%s 拒绝了请求（%s）：服务前面可能挂了认证，去设置 → ComfyUI 出图 → '
+                '自定义请求头里加 Authorization。原始错误：%s' % (label, url, msg))
+    if 'getaddrinfo' in low or 'name or service not known' in low or 'nodename' in low:
+        return ('解析不了 %s 的域名（%s）：地址拼错，或本机 DNS 查不到这个域名。原始错误：%s'
+                % (label, url, msg))
+    if 'ssl' in low or 'tls' in low or 'handshake' in low or 'certificate' in low:
+        return ('和 %s 的 TLS 握手被中断（%s）：这条链路会把「TLS1.2 + 该域名」的连接直接 RST，'
+                '只有 TLS1.3 能过。客户端已强制 TLS1.3；若仍失败，检查 https_proxy 是否接管了连接，'
+                '或对方 https 只开了 TLS1.2（设 COMFY_ALLOW_TLS12=1 可退回自动协商）。原始错误：%s'
+                % (label, url, msg))
+    if 'connect' in low or 'connection' in low or 'timeout' in low:
+        return '连不上 %s（%s）：确认它已启动、地址端口对得上。原始错误：%s' % (label, url, msg)
+    return msg

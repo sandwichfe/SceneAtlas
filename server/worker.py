@@ -1,0 +1,251 @@
+"""出图 worker：串行取队列任务 → 调 ComfyUI / OpenAI 兼容接口 → 落盘入库。
+
+顺带放两件运行期的小事：
+  - 图片与参考图的落盘（save_thumb / save_ref）
+  - 取消标记 CANCELED：接口只往里打标记，真正收手在 run_job 里
+"""
+import asyncio
+import os
+import time
+
+from . import comfy, db
+from .config import comfy_headers, load_settings
+from .progress import start_extract_log
+
+CANCELED = set()
+
+
+class Canceled(Exception):
+    pass
+
+
+def save_thumb(src, dst, size=512):
+    """生成缩略图；失败就不生成（前端会自动退回去取原图）。"""
+    try:
+        from PIL import Image
+        im = Image.open(src)
+        im.thumbnail((size, size))
+        if im.mode not in ('RGB', 'L'):
+            im = im.convert('RGB')
+        im.save(dst, 'JPEG', quality=82)
+    except Exception:
+        pass
+
+
+def save_ref(cid, data):
+    """把图片存成角色参考图（文件名固定 cid.png），并把路径写回角色卡。"""
+    name = cid + '.png'
+    with open(os.path.join(db.REF_DIR, name), 'wb') as f:
+        f.write(data)
+    db.set_character_ref(cid, name)
+
+
+def pick_image_backend(img_cfg):
+    """出图后端二选一：OpenAI 兼容图像接口 / 本地 ComfyUI。
+
+    先按设置里显式选的「方式」走；那套没配全时退回另一套，
+    避免出现「OpenAI 已经填好了，却因为没选 Checkpoint 出不了图」。
+    """
+    oc = img_cfg.get('openai') or {}
+    openai_ready = bool((oc.get('baseUrl') or '').strip() and (oc.get('model') or '').strip())
+    tpl = img_cfg.get('workflow') or comfy.DEFAULT_WORKFLOW
+    # 模板里没有 {{ckpt}} 占位符时，不选 checkpoint 也能出图
+    comfy_ready = bool((img_cfg.get('ckpt') or '').strip()) or '{{ckpt}}' not in tpl
+
+    if img_cfg.get('provider') == 'openai':
+        if openai_ready:
+            return 'openai'
+        if comfy_ready:
+            return 'comfyui'
+        raise comfy.ComfyError('出图方式选了 OpenAI 兼容图像接口，但 Base URL / 模型名没填：'
+                               '去「设置 → OpenAI 图像」补齐，或换回 ComfyUI')
+    if comfy_ready:
+        return 'comfyui'
+    if openai_ready:
+        return 'openai'
+    raise comfy.ComfyError('还没配出图后端：设置里选 ComfyUI 的 Checkpoint，'
+                           '或填 OpenAI 兼容图像接口（Base URL + 模型名）')
+
+
+async def run_job(job):
+    jid = job['id']
+    img_cfg = load_settings()['image']
+    c_hdr = comfy_headers(None, img_cfg)              # ComfyUI 的自定义请求头，下面每个请求都带上
+    backend = img_cfg.get('provider') or 'comfyui'   # 出错时用来决定错误信息里报哪个后端
+    st, note = start_extract_log(jid, '出图')        # 调用日志：前端按 job id 轮询
+    try:
+        db.update_job(jid, status='running', stage='准备中')
+        if jid in CANCELED:
+            raise Canceled()
+
+        backend = pick_image_backend(img_cfg)
+        if backend == 'openai':
+            note('后端：OpenAI 兼容图像接口 · 模型 %s'
+                 % ((img_cfg.get('openai') or {}).get('model') or '(未填)'))
+        else:
+            note('后端：本地 ComfyUI · checkpoint %s' % (img_cfg.get('ckpt') or '(模板不需要)'))
+        note('任务 %s · %d 字提示词' % (jid, len(job['prompt'] or '')))
+
+        ref_name = ''
+        has_ref_slot = '{{ref_image}}' in (img_cfg.get('workflow') or '')
+        if backend == 'comfyui' and has_ref_slot:
+            for cid in db.job_ref_ids(jid):
+                row = db.get_character_row(cid)
+                if row and row['ref_path']:
+                    p = os.path.join(db.REF_DIR, row['ref_path'])
+                    if os.path.exists(p):
+                        note('上传角色参考图 %s' % (row['name'] or cid))
+                        with open(p, 'rb') as f:
+                            ref_name = await comfy.upload_image(
+                                img_cfg['comfyUrl'], f.read(), 'ref_%s.png' % cid, c_hdr)
+                        break
+
+        if jid in CANCELED:
+            raise Canceled()
+
+        if backend == 'openai':
+            data, seed_used = await _gen_openai(img_cfg, job, note)
+            meta = {'backend': 'openai'}
+        else:
+            seed_used = job['seed']
+            tpl = img_cfg.get('workflow') or comfy.DEFAULT_WORKFLOW
+            if '{{ckpt}}' in tpl and not img_cfg.get('ckpt'):
+                raise comfy.ComfyError('还没选模型：设置 → Checkpoint / UNET 里选一个再出图')
+            wf = comfy.build_workflow(tpl, {
+                'prompt': job['prompt'],
+                'negative': img_cfg.get('negative') or '',
+                'seed': seed_used,
+                'steps': img_cfg.get('steps', 28),
+                'cfg': img_cfg.get('cfg', 7),
+                'sampler': img_cfg.get('sampler', 'dpmpp_2m'),
+                'scheduler': img_cfg.get('scheduler', 'karras'),
+                'width': img_cfg.get('width', 1024),
+                'height': img_cfg.get('height', 576),
+                'ckpt': img_cfg.get('ckpt') or '',
+                'prefix': 'atlas',
+                'ref_image': ref_name,
+            })
+            db.update_job(jid, stage='提交任务')
+            note('POST %s/prompt · %dx%d · %s 步 · cfg %s · seed %s'
+                 % (img_cfg['comfyUrl'], img_cfg.get('width', 1024), img_cfg.get('height', 576),
+                    img_cfg.get('steps', 28), img_cfg.get('cfg', 7), seed_used))
+            t_q = time.time()
+            pid = await comfy.queue_prompt(img_cfg['comfyUrl'], wf, c_hdr)
+            note('ComfyUI 接收任务，prompt_id=%s（%.2fs），排队等待出图…' % (pid, time.time() - t_q))
+
+            def on_stage(text):
+                if jid in CANCELED:
+                    raise Canceled()
+                db.update_job(jid, stage=text)
+
+            t_w = time.time()
+            imgs = await comfy.wait_for(img_cfg['comfyUrl'], pid, on_stage, headers=c_hdr)
+            note('ComfyUI 出图完成（%.1fs）：%s' % (time.time() - t_w, imgs[0].get('filename')))
+            data = await comfy.fetch_image(img_cfg['comfyUrl'], imgs[0], c_hdr)
+            note('取回图片 %d KB' % round(len(data) / 1024))
+            meta = {'backend': 'comfyui', 'promptId': pid, 'filename': imgs[0].get('filename')}
+
+        if jid in CANCELED:
+            raise Canceled()
+
+        iid = db.new_id('img')
+        fname = iid + '.png'
+        path = os.path.join(db.IMG_DIR, fname)
+        with open(path, 'wb') as f:
+            f.write(data)
+        thumb = iid + '.jpg'
+        save_thumb(path, os.path.join(db.THUMB_DIR, thumb))
+
+        # 三种图只差挂载位置，先拼公共字段，再按 kind 补上归属
+        rec = {'id': iid, 'path': fname, 'thumb_path': thumb, 'kind': 'scene',
+               'chapter_id': None, 'scene_id': None, 'snip_id': None,
+               'prompt': job['prompt'], 'seed': seed_used, 'meta': meta}
+        if job.get('kind') == 'snip' and job.get('snipId'):
+            # 原文选段配图：只挂 images.snip_id，不碰 scenes，两套图互不影响
+            snip = db.get_snip(job['snipId'])
+            rec.update(kind='snip', snip_id=job['snipId'],
+                       chapter_id=(snip or {}).get('chapterId'))
+            db.add_image(rec)
+            db.recount_snip_images(job['snipId'])
+        elif job.get('kind') == 'custom':
+            # 自定义出图：不挂场景也不挂选段，只按作品留一份历史，和两套配图完全分开
+            rec['kind'] = 'custom'
+            db.add_image(rec)
+        else:
+            scene = db.get_scene(job['sceneId'])
+            rec.update(scene_id=job['sceneId'], chapter_id=(scene or {}).get('chapterId'))
+            db.add_image(rec)
+            if scene:
+                scene['latestImageId'] = iid
+                scene['imageCount'] = (scene.get('imageCount') or 0) + 1
+                db.put_scene(scene)
+
+        # 先写日志再改状态：前端一看到 done 就停止轮询，日志得赶在那之前落地
+        note('已保存 %s（%d KB，seed %s）' % (fname, round(len(data) / 1024), seed_used))
+        db.update_job(jid, status='done', stage='完成', image_id=iid)
+    except Canceled:
+        db.update_job(jid, status='canceled', stage='已取消')
+        note('已取消')
+    except Exception as e:
+        # 实际走的是哪套后端，错误里就报哪套，别把 OpenAI 的连不上说成 ComfyUI
+        if backend == 'openai':
+            err = comfy.friendly_net_error(e, (img_cfg.get('openai') or {}).get('baseUrl'),
+                                           'OpenAI 图像接口')
+        else:
+            err = comfy.friendly_net_error(e, img_cfg.get('comfyUrl'))
+        note('失败：%s' % err[:300])
+        db.update_job(jid, status='failed', stage='失败', error=err[:500])
+    finally:
+        st['running'] = False
+        CANCELED.discard(jid)
+
+
+async def _gen_openai(img_cfg, job, note=None):
+    import httpx
+    note = note or (lambda msg: None)
+    conf = img_cfg.get('openai') or {}
+    url = (conf.get('baseUrl') or '').rstrip('/') + '/images/generations'
+    headers = {'Content-Type': 'application/json'}
+    if conf.get('apiKey'):
+        headers['Authorization'] = 'Bearer ' + conf['apiKey']
+    body = {
+        'model': conf.get('model'), 'prompt': job['prompt'], 'n': 1,
+        'size': conf.get('size') or '1024x1024', 'response_format': 'b64_json',
+    }
+    note('POST %s · model=%s · size=%s · 提示词 %d 字'
+         % (url, body['model'], body['size'], len(body['prompt'] or '')))
+    async with httpx.AsyncClient(timeout=300) as cli:
+        t0 = time.time()
+        r = await cli.post(url, json=body, headers=headers)
+        if r.status_code >= 400:
+            note('接口返回 %s，去掉 response_format 重试一次' % r.status_code)
+            body.pop('response_format', None)
+            r = await cli.post(url, json=body, headers=headers)
+        if r.status_code >= 400:
+            note('接口返回 %s：%s' % (r.status_code, r.text[:200]))
+            raise RuntimeError('出图接口 %s：%s' % (r.status_code, r.text[:300]))
+        note('出图返回 %s，耗时 %.1fs' % (r.status_code, time.time() - t0))
+        d = r.json()
+    item = (d.get('data') or [{}])[0]
+    if item.get('b64_json'):
+        import base64
+        return base64.b64decode(item['b64_json']), 0
+    if item.get('url'):
+        note('接口只给了图片地址，下载中…')
+        async with httpx.AsyncClient(timeout=120, follow_redirects=True) as cli:
+            r = await cli.get(item['url'])
+            return r.content, 0
+    raise RuntimeError('无法解析出图接口返回')
+
+
+async def worker_loop():
+    while True:
+        try:
+            job = await asyncio.to_thread(db.next_queued_job)
+            if not job:
+                await asyncio.sleep(1.0)
+                continue
+            await run_job(job)
+        except Exception as e:
+            print('[worker]', e)
+            await asyncio.sleep(1.0)
