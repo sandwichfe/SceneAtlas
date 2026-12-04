@@ -3298,21 +3298,21 @@ function openSettings() {
     <div class="mfield"><label>负向提示词</label><textarea id="setNeg" rows="2">${esc(s.image.negative)}</textarea></div>
 
     <div class="sect-title">模板库 · 从 ComfyUI 选一份存进来</div>
-    <div class="note">「刷新列表」读 ComfyUI 里保存的工作流（画布格式也行，后端会当场转成 API 格式）；选中一份点「存为模板」就进库，名字用工作流文件名，<b>点完即存盘</b>。每份模板会把工作流自带的 checkpoint / 步数 / CFG / 采样器一起存下来，「自定义出图」选它出图时按这些来，只有宽高仍用那边的档位 / 比例。想让它同时当全局默认，用下面的「载入为当前」再点「保存」。</div>
+    <div class="note">「刷新列表」读 ComfyUI 里保存的工作流（画布格式也行，后端会当场转成 API 格式）；选中一份点「存为模板」就进库，名字用工作流文件名，<b>点完即存盘</b>。每份模板会把工作流自带的 checkpoint / 步数 / CFG / 采样器一起存下来，「自定义出图」选它出图时按这些来，只有宽高仍用那边的档位 / 比例。<br>想让一份模板当全局默认，就在下面「已存的模板」里选它点「载入为当前」——<b>立刻覆盖当前生效的模板并写盘，不用再点底部的「保存」</b>。</div>
     <div class="mrow">
       <div class="mfield"><label>ComfyUI 里保存的工作流</label><select id="wfPick"><option value="">先点「刷新列表」</option></select></div>
       <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm ghost" id="btnWfList" style="white-space:nowrap;">刷新列表</button></div>
-      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm primary" id="btnWfSave" style="white-space:nowrap;">存为模板</button></div>
+      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm" id="btnWfSave" style="white-space:nowrap;">存为模板</button></div>
     </div>
-    <div class="note" id="wfNote"></div>
     <div class="mrow">
-      <div class="mfield"><label>已存的模板</label><select id="setWfLib"><option value="">（还没有模板）</option></select></div>
-      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm" id="btnWfLibLoad" style="white-space:nowrap;">载入为当前</button></div>
+      <div class="mfield"><label>已存的模板 · 选中后点「载入为当前」即生效</label><select id="setWfLib"><option value="">（还没有模板）</option></select></div>
+      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm primary" id="btnWfLibLoad" style="white-space:nowrap;">载入为当前</button></div>
       <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm ghost" id="btnWfLibDel" style="white-space:nowrap;">删除</button></div>
     </div>
+    <div class="note" id="wfNote"></div>
 
-    <div class="sect-title">当前生效的模板</div>
-    <div class="note">ComfyUI 的 API 格式 JSON，用占位符标记要替换的位置：<code>{{prompt}}</code> <code>{{negative}}</code> <code>{{seed}}</code> <code>{{steps}}</code> <code>{{cfg}}</code> <code>{{width}}</code> <code>{{height}}</code> <code>{{ckpt}}</code> <code>{{prefix}}</code> <code>{{ref_image}}</code>。<br>要融合参考图，就把模板换成带 LoadImage / IPAdapter 的版本，并在 LoadImage 节点的 image 字段写 <code>{{ref_image}}</code>。</div>
+    <div class="sect-title">当前生效的模板 · 出图真正用的就是这份</div>
+    <div class="note">ComfyUI 的 API 格式 JSON，用占位符标记要替换的位置：<code>{{prompt}}</code> <code>{{negative}}</code> <code>{{seed}}</code> <code>{{steps}}</code> <code>{{cfg}}</code> <code>{{width}}</code> <code>{{height}}</code> <code>{{ckpt}}</code> <code>{{prefix}}</code> <code>{{ref_image}}</code>。<br>要融合参考图，就把模板换成带 LoadImage / IPAdapter 的版本，并在 LoadImage 节点的 image 字段写 <code>{{ref_image}}</code>。<br>这里手改完要点底部「保存」才写盘；点上面「载入为当前」则是整份换掉并立刻生效。</div>
     <div class="mfield">
       <textarea id="setWf" rows="10" style="font-size:11px;">${esc(s.image.workflow)}</textarea>
       <button class="mini-btn" id="btnResetWf" style="align-self:flex-start;">恢复默认 txt2img 模板</button>
@@ -3604,20 +3604,58 @@ function openSettings() {
       btn.textContent = '测试连接';
     }
   };
-  // 模板库：先改内存里的副本，存 / 删立刻落盘
+  // 模板库：先改内存里的副本，存 / 删 / 载入都立刻落盘
   const wfLib = JSON.parse(JSON.stringify(s.image.workflows || {}));
   const wfLibSel = m.querySelector('#setWfLib');
   const wfPick = m.querySelector('#wfPick');
   const wfNote = m.querySelector('#wfNote');
+  const wfArea = m.querySelector('#setWf');
+  const btnLibLoad = m.querySelector('#btnWfLibLoad');
+  const btnLibDel = m.querySelector('#btnWfLibDel');
   // 一条模板 = {workflow, defaults}；早期只存了 JSON 字符串，这里统一成新结构再取
   function wfOf(entry) {
     return typeof entry === 'string' ? { workflow: entry, defaults: {} } : (entry || {});
   }
-  function paintWfLib(pick) {
-    wfLibSel.innerHTML = '<option value="">（还没有模板）</option>' +
-      Object.keys(wfLib).map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
-    if (pick && wfLib[pick]) wfLibSel.value = pick;
+  // 打开时别停在占位项上：优先选和「当前生效」一致的那份，否则选第一份
+  function pickDefaultLib() {
+    const names = Object.keys(wfLib);
+    if (!names.length) return '';
+    const cur = (wfArea.value || '').trim();
+    return names.find(n => (wfOf(wfLib[n]).workflow || '').trim() === cur) || names[0];
   }
+  // 状态提示统一走这里：空内容时整块藏起来，免得留一张空卡片
+  function setWfNote(txt) {
+    wfNote.textContent = txt || '';
+    wfNote.classList.toggle('hidden', !txt);
+  }
+  // 选中就把这份模板带的参数写出来，点不点「载入为当前」都有交代
+  function wfLibHint() {
+    const name = wfLibSel.value;
+    if (!name || !wfLib[name]) {
+      setWfNote(Object.keys(wfLib).length ? '选一份模板，点「载入为当前」立刻覆盖并写盘。' : '');
+      return;
+    }
+    const d = wfOf(wfLib[name]).defaults || {};
+    const bits = [];
+    if (d.ckpt) bits.push('模型 ' + d.ckpt);
+    if (+d.steps) bits.push('步数 ' + d.steps);
+    if (+d.cfg) bits.push('CFG ' + d.cfg);
+    if (d.sampler) bits.push('采样 ' + d.sampler + (d.scheduler ? '/' + d.scheduler : ''));
+    setWfNote(`选中「${name}」：`
+      + (bits.length ? bits.join(' · ') : '模板没带模型 / 采样参数，载入后沿用当前设置')
+      + '。点「载入为当前」立刻生效，不用再点「保存」。');
+  }
+  function paintWfLib(pick) {
+    const names = Object.keys(wfLib);
+    wfLibSel.innerHTML = `<option value="">${names.length ? '（选一份模板）' : '（还没有模板）'}</option>` +
+      names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    const want = (pick && wfLib[pick]) ? pick : pickDefaultLib();
+    if (want) wfLibSel.value = want;
+    btnLibLoad.disabled = !names.length;
+    btnLibDel.disabled = !names.length;
+    wfLibHint();
+  }
+  wfLibSel.onchange = wfLibHint;
   paintWfLib();
   // 模板库自己立刻落盘：存 / 删马上写进 settings.json，不等底部「保存」（其余表单项仍走「保存」）
   async function saveWfLib(pick) {
@@ -3643,9 +3681,9 @@ function openSettings() {
       wfPick.innerHTML = items.length
         ? items.map(x => `<option value="${esc(x.path)}">${esc(x.name)}</option>`).join('')
         : '<option value="">ComfyUI 里没有保存的工作流</option>';
-      wfNote.textContent = items.length
+      setWfNote(items.length
         ? `共 ${items.length} 个工作流，选一份点「存为模板」`
-        : '没读到工作流：先在 ComfyUI 里点保存，工作流会存到 user/default/workflows。';
+        : '没读到工作流：先在 ComfyUI 里点保存，工作流会存到 user/default/workflows。');
       toast(items.length ? `读到 ${items.length} 个工作流` : '没有找到工作流', items.length ? 'ok' : 'err');
     } catch (err) {
       toast(err.message, 'err');
@@ -3661,6 +3699,7 @@ function openSettings() {
     const path = wfPick.value;
     if (!path) { toast('先点「刷新列表」，再选一份工作流', 'err'); return; }
     const name = (wfPick.options[wfPick.selectedIndex].textContent || '').trim() || '未命名模板';
+    if (wfLib[name] && !confirm(`模板库里已经有「${name}」，用这份覆盖它？`)) return;
     btn.disabled = true;
     btn.textContent = '保存中…';
     try {
@@ -3678,11 +3717,12 @@ function openSettings() {
       };
       await saveWfLib(name);
       const bound = (res.bound || []).join(' / ');
-      wfNote.textContent = `已存入模板库「${name}」：${res.nodes} 个节点`
+      setWfNote(`已存入模板库「${name}」：${res.nodes} 个节点`
         + (bound ? `，占位符：${bound}` : '，没有自动绑定占位符')
         + (d.ckpt ? `；自带模型 ${d.ckpt}` : '')
         + ((d.width && d.height) ? `；工作流自带 ${d.width}×${d.height}，出图时按所选尺寸填占位符` : '')
-        + ((res.warnings || []).length ? '。' + res.warnings.join('；') : '');
+        + ((res.warnings || []).length ? '。' + res.warnings.join('；') : '')
+        + '。要它当全局默认，点下面「载入为当前」即生效。');
       toast(`已存入模板库：${name}`, 'ok');
     } catch (err) {
       toast(err.message, 'err');
@@ -3698,19 +3738,65 @@ function openSettings() {
     } catch (e) { toast(e.message, 'err'); }
   };
 
-  // 从模板库取一份填到「当前生效的模板」，改完点「保存」才写盘
-  m.querySelector('#btnWfLibLoad').onclick = () => {
+  // 载入为当前：立刻把这份模板写成当前生效的工作流并落盘，不等底部「保存」。
+  // 模板自带的模型 / 采样参数一起覆盖，否则占位符还按全局那套填，画风和模板对不上。
+  btnLibLoad.onclick = async (e) => {
+    const btn = e.currentTarget;
     const name = wfLibSel.value;
-    if (!name) { toast('先选一份模板', 'err'); return; }
-    m.querySelector('#setWf').value = wfOf(wfLib[name]).workflow;
-    wfNote.textContent = `已载入模板「${name}」，点「保存」生效`;
+    if (!name || !wfLib[name]) { toast('先选一份模板', 'err'); return; }
+    const entry = wfOf(wfLib[name]);
+    const wfText = typeof entry.workflow === 'string'
+      ? entry.workflow : JSON.stringify(entry.workflow || {}, null, 2);
+    try {
+      JSON.parse(wfText);
+    } catch (err) {
+      toast(`模板「${name}」不是合法 JSON，没法载入`, 'err');
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = '载入中…';
+    try {
+      const d = entry.defaults || {};
+      const applied = [];
+      [
+        ['#setCkpt', 'ckpt', '模型', String],
+        ['#setSteps', 'steps', '步数', Number],
+        ['#setCfg', 'cfg', 'CFG', Number],
+        ['#setSampler', 'sampler', '采样器', String],
+        ['#setScheduler', 'scheduler', '调度器', String],
+      ].forEach(([sel, key, label, cast]) => {
+        const v = d[key];
+        if (v === undefined || v === null || v === '') return;
+        const box = m.querySelector(sel);
+        if (box) box.value = v;
+        s.image[key] = cast(v);
+        applied.push(`${label} ${v}`);
+      });
+      wfArea.value = wfText;
+      s.image.workflow = wfText;
+      s.image.workflows = wfLib;
+      await saveSettings();
+      updateComfyWarn();
+      wfLibSel.value = name;
+      setWfNote(`已载入「${name}」并立即生效`
+        + (applied.length ? `：${applied.join(' · ')}` : '（模板没带模型 / 采样参数，沿用当前设置）'));
+      toast(`已载入为当前：${name}`, 'ok');
+    } catch (err) {
+      toast('载入失败：' + err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '载入为当前';
+    }
   };
-  m.querySelector('#btnWfLibDel').onclick = async () => {
+  btnLibDel.onclick = async () => {
     const name = wfLibSel.value;
     if (!name) { toast('先选一份模板', 'err'); return; }
-    if (!confirm(`删除模板「${name}」？只删库里的这份，当前生效的工作流不变`)) return;
+    const cur = (wfOf(wfLib[name]).workflow || '').trim();
+    const inUse = cur && cur === (wfArea.value || '').trim();
+    if (!confirm(`删除模板「${name}」？只删库里的这份`
+      + (inUse ? '；它现在正是「当前生效的模板」，出图不受影响，只是库里没有了' : ''))) return;
     delete wfLib[name];
-    await saveWfLib();
+    await saveWfLib();   // paintWfLib 会选下一份，并重新写提示
     toast(`已删除模板：${name}`, 'ok');
   };
 }
