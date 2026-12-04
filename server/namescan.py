@@ -18,7 +18,9 @@ SCAN_MIN_CHAPTER_CHARS = 500  # 再短的基本是封面/目录/说明，不当�
 _SKIP_TITLE_WORDS = ('感言', '说明', '请假', '目录', '公告', '作品相关', '完本', '后记')
 
 
-def _is_body_chapter(ch):
+def is_body_chapter(ch):
+    """是否正文章节：感言/目录/请假这类，以及短得不像正文的都不要。
+    作品类型判断的抽样（worldscan）也用这个过滤，所以不写成私有。"""
     if any(w in (ch.get('title') or '') for w in _SKIP_TITLE_WORDS):
         return False
     return len(ch.get('content') or '') >= SCAN_MIN_CHAPTER_CHARS
@@ -34,7 +36,7 @@ def _scan_plan(n_chapters):
 def scan_samples(chs, k=None):
     """均匀抽章节：先剔掉封面/感言/请假这类非正文，再在正文里等距取样。
     等距取到最后一章，避免样本全挤在书的前半段。"""
-    body = [ch for ch in chs if _is_body_chapter(ch)]
+    body = [ch for ch in chs if is_body_chapter(ch)]
     if not body:
         body = chs
     n = len(body)

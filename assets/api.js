@@ -59,6 +59,8 @@ const API = (() => {
     // 按选中的片段归纳外观串；只返回结果，写哪些字段由前端决定
     describeCharacter: (cid, texts) => call('/api/characters/' + cid + '/describe', JSON_OPTS('POST', { texts })),
     extractScenes: (chapterId) => call('/api/extract/scenes', JSON_OPTS('POST', { chapterId })),
+    // 作品类型：按全书抽样（开头密、中后段疏）判断古装/现代这类大类并落库
+    analyzeWorld: () => call('/api/world/analyze', JSON_OPTS('POST', {})),
     // 抽取过程中的调用日志（逐段/逐批的模型请求与耗时）
     extractLog: (chapterId) => call('/api/extract/log/' + encodeURIComponent(chapterId)),
     // 提示词台：粘一段正文直接拆镜头 + 写中英出图串，不落库

@@ -37,7 +37,7 @@ async def book_create(req: Request):
 @router.put('/api/books/{bid}')
 async def book_put(bid: str, req: Request):
     body = await req.json()
-    db.update_book(bid, **{k: body[k] for k in ('title', 'source', 'note') if k in body})
+    db.update_book(bid, **{k: body[k] for k in ('title', 'source', 'note', 'world') if k in body})
     return {'book': db.get_book(bid), 'current': db.current_book_id(), 'books': db.list_books()}
 
 

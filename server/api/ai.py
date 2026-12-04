@@ -8,7 +8,7 @@ import time
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .. import comfy, db, llm, wf2api
+from .. import comfy, db, llm, wf2api, worldscan
 from ..config import comfy_headers, load_settings
 from ..progress import EXTRACT_LOG, start_extract_log
 
@@ -33,7 +33,9 @@ async def extract_characters():
         raise HTTPException(400, '还没有导入正文')
     sample = ('\n\n'.join(c['title'] + '\n' + c['content'] for c in chs[:3]) or '')[:14000]
     try:
-        items = await llm.extract_characters(settings['llm'], sample)
+        # 已设过类型的书，抽人口时也要带上：服装才不会是模型自己那套
+        items = await llm.extract_characters(settings['llm'], sample,
+                                             world=(db.get_book() or {}).get('world'))
     except Exception as e:
         raise HTTPException(400, str(e))
 
@@ -73,8 +75,13 @@ async def extract_scenes(req: Request):
         raise HTTPException(404, 'chapter not found')
     names = [c['name'] for c in db.list_characters()]
     st, note = start_extract_log(cid)
+    cfg = load_settings()['llm']
+    world = (db.get_book() or {}).get('world') or {}
     try:
-        raw = await llm.extract_scenes(load_settings()['llm'], ch, names, progress=note)
+        # 作品类型由「作品库 → 分析正文」单独判断，这里只负责带上；没有就提示一句，不偷偷调模型
+        if not any((world.get(k) or '').strip() for k in llm.WORLD_FIELDS):
+            note('作品还没设类型：出图不会带古装/现代基调，可在「作品库 → 类型」点「分析正文」')
+        raw = await llm.extract_scenes(cfg, ch, names, progress=note, world=world)
     except Exception as e:
         note('中断：%s' % e)
         st['running'] = False
@@ -114,6 +121,30 @@ async def extract_scenes(req: Request):
     return scenes
 
 
+@router.post('/api/world/analyze')
+async def analyze_world():
+    """按全书抽样判断作品类型（古装/现代这类粗标签），直接存到当前作品。
+
+    抽样规则见 worldscan：开头几章各取一大段（类型交代得最清楚），中段抽两处、结尾抽一处确认没换世界。
+    """
+    chs = db.list_chapters()
+    if not chs:
+        raise HTTPException(400, '还没有导入正文')
+    samples = worldscan.world_samples(chs)
+    if not samples:
+        raise HTTPException(400, '没有取到可用的正文片段')
+    body = '\n\n'.join('【%s】\n%s' % (s['title'], s['text']) for s in samples)
+    try:
+        world = await llm.infer_world(load_settings()['llm'], body)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    if not any((world.get(k) or '').strip() for k in llm.WORLD_FIELDS):
+        raise HTTPException(400, '模型没有给出可用的类型，换个模型或手动填写')
+    bid = db.current_book_id()
+    db.update_book(bid, world=world)
+    return {'world': world, 'book': db.get_book(bid), 'samples': len(samples), 'chars': len(body)}
+
+
 @router.post('/api/extract/prompts')
 async def extract_prompts(req: Request):
     """不重新抽场景，只按原文把中英出图串补写一遍（force 则全部重写）"""
@@ -126,7 +157,8 @@ async def extract_prompts(req: Request):
     key = cid or '__all__'
     st, note = start_extract_log(key)
     try:
-        filled = await llm.fill_prompts(load_settings()['llm'], scenes, force=force, progress=note)
+        filled = await llm.fill_prompts(load_settings()['llm'], scenes, force=force, progress=note,
+                                       world=(db.get_book() or {}).get('world'))
     except Exception as e:
         note('中断：%s' % e)
         st['running'] = False
@@ -152,7 +184,8 @@ async def prompt_preview(req: Request):
     st, note = start_extract_log('__lab__')
     try:
         items = await llm.quick_prompts(load_settings()['llm'], text,
-                                        body.get('limit') or 4, progress=note)
+                                        body.get('limit') or 4, progress=note,
+                                        world=(db.get_book() or {}).get('world'))
     except Exception as e:
         note('中断：%s' % e)
         st['running'] = False

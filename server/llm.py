@@ -92,6 +92,43 @@ CHAR_FILL_USER = """下面是一个角色在原文里的几段描写。归纳出
 - promptEn：promptZh 对应的英文，40-80 words，短语式
 - 不用"英俊""气质非凡"这类无法转化为画面的词"""
 
+
+# 作品类型：一本书一个粗标签（古装 / 现代 / 民国 / 科幻），中英各一份。
+# 只说大类，不写具体建筑、道具、服装款式——写细了反而把出图框死。
+# 由「作品库 → 类型 → 分析正文」触发：worldscan 按全书抽样（开头密、中后段疏），
+# 这里只负责判断类型；存到作品上后，抽场景/抽人物/补写都作为上下文带上，
+# 出图时拼在风格词后面，给模型一个时代基调就够了。
+# 和 CHAR_FILL 一样属于内部模板：不进「设置 · 抽取提示词」，也不进 DEFAULT_PROMPTS。
+WORLD_FIELDS = ('era', 'eraEn')
+
+WORLD_SYS = """你是小说分类员。只判断作品的大类，输出合法 JSON，不要任何解释文字。"""
+
+WORLD_USER = """下面是同一本小说开头、中间、结尾抽出的几段正文。判断这是哪一类小说，只给粗标签。
+
+正文：
+{{body}}
+
+输出 JSON：
+{"era":"","eraEn":""}
+
+字段要求：
+- era：6-12 字的类型标签，从「古代仙侠 / 古代武侠 / 古代言情 / 古代宫廷 / 民国 / 现代都市 / 现代校园 / 现代职场 / 未来科幻 / 末世」里挑最贴近的一个，可以组合（如"古代仙侠"）
+- eraEn：对应的英文类型词，3-6 个单词，如 "ancient Chinese xianxia fantasy"、"modern urban romance"、"republic-era China"
+- 以多数片段为准，开头几段通常交代得最清楚；只出现一次的说法不算
+- 只判断大类：不要写具体建筑、陈设、服装款式和颜色，写细了会限制出图
+- 拿不准就在上述标签里挑最接近的，不要写"无法判断"，也不要写一句话描述"""
+
+
+def world_block(world):
+    """作品类型 → 给模型看的设定块；没设过就返回空串。"""
+    if not isinstance(world, dict):
+        return ''
+    era = str(world.get('era') or '').strip()
+    if not era:
+        return ''
+    return '【作品设定 · 全书统一，必须遵守】\n作品类型：%s\n\n' % era
+
+
 # 人物扫描：只让模型从抽样片段里挑名字，输出极短。
 # 频次不靠模型，拿到名单后在全书正文里做字面计数，覆盖率和精度都靠这一步。
 SCAN_SYS = """你是小说人物识别员。只能使用给定片段里出现的信息，输出合法 JSON。
@@ -576,11 +613,25 @@ def _as_int(v):
     return int(m.group(0)) if m else None
 
 
-async def extract_characters(llm, sample_text):
+async def infer_world(llm, text):
+    """从抽样的多段正文判断作品类型，返回 {era, eraEn}。"""
+    content = await chat(llm, [
+        {'role': 'system', 'content': WORLD_SYS},
+        # 抽样已由 worldscan 控制篇幅，这里只留一道上限兜底
+        {'role': 'user', 'content': _fill(WORLD_USER, '类型判断', body=(text or '')[:16000])},
+    ], temperature=0.2)
+    data = parse_loose(content)
+    if not isinstance(data, dict):
+        raise LLMError('类型判断返回的不是 JSON 对象')
+    return {k: _flat_text(data.get(k)) for k in WORLD_FIELDS}
+
+
+async def extract_characters(llm, sample_text, world=None):
     content = await chat(llm, [
         {'role': 'system', 'content': prompt_of(llm, 'charSys')},
-        {'role': 'user', 'content': _fill(prompt_of(llm, 'charUser'),
-                                          PROMPT_LABELS['charUser'], body=sample_text)},
+        # 类型块放在用户提示最前面：服装跟着作品类型走，角色卡才不会写成都市或西式
+        {'role': 'user', 'content': world_block(world) + _fill(prompt_of(llm, 'charUser'),
+                                                              PROMPT_LABELS['charUser'], body=sample_text)},
     ], temperature=0.2)
     data = parse_loose(content)
     items = data if isinstance(data, list) else data.get('characters', [])
@@ -675,7 +726,7 @@ def _prompt_payload(scenes, idxs):
     return items
 
 
-async def fill_prompts(llm, scenes, force=False, batch=5, progress=None):
+async def fill_prompts(llm, scenes, force=False, batch=5, progress=None, world=None):
     """补写场景的中英出图串，返回 {场景下标: {promptZh / promptEn}}。
 
     force=True 时不论原来写没写都重写，用来把被压成概括的旧数据重新铺开。
@@ -710,8 +761,9 @@ async def fill_prompts(llm, scenes, force=False, batch=5, progress=None):
             try:
                 raw = await chat(llm, [
                     {'role': 'system', 'content': prompt_of(llm, 'fillSys')},
-                    {'role': 'user', 'content': _fill(prompt_of(llm, 'fillUser'),
-                                                      PROMPT_LABELS['fillUser'], items=body)},
+                    # 单镜补写也要看到全书设定，否则重写出来的服装会跟着模型默认跑
+                    {'role': 'user', 'content': world_block(world) + _fill(prompt_of(llm, 'fillUser'),
+                                                                           PROMPT_LABELS['fillUser'], items=body)},
                 ], temperature=0.4)
                 data = parse_loose(raw)
             except Exception as e:
@@ -777,7 +829,7 @@ def _split_point(text, a, b):
     return mid
 
 
-async def extract_scenes(llm, chapter, character_names, progress=None):
+async def extract_scenes(llm, chapter, character_names, progress=None, world=None):
     names = '、'.join(character_names) or '（暂无名单，按正文中的称呼填）'
     content = (chapter.get('content') or '').replace('\r\n', '\n')
     sys_msg = prompt_of(llm, 'sceneSys')
@@ -802,8 +854,9 @@ async def extract_scenes(llm, chapter, character_names, progress=None):
             notes.append('上一段的结尾（只当上下文，不要为它抽镜头；'
                          '用来接住人物位置、姿态和光线）：\n%s' % ctx)
         note = ('\n\n'.join(notes) + '\n\n') if notes else ''
-        user_msg = _fill(user_tpl, PROMPT_LABELS['sceneUser'],
-                         title=chapter['title'], part_note=note, body=numbered, names=names)
+        user_msg = world_block(world) + _fill(
+            user_tpl, PROMPT_LABELS['sceneUser'],
+            title=chapter['title'], part_note=note, body=numbered, names=names)
         async with sem:  # 并发上限由设置里的「并发数」控制
             _note(progress, '第 %s 段 · 发送 %d 字，等待模型返回 …' % (tag, len(numbered)))
             t0 = time.time()
@@ -878,7 +931,7 @@ async def extract_scenes(llm, chapter, character_names, progress=None):
         })
 
     try:
-        patch = await fill_prompts(llm, out, progress=progress)
+        patch = await fill_prompts(llm, out, progress=progress, world=world)
     except Exception as e:
         _note(progress, '出图串补写整体失败：%s' % e)
         patch = {}
@@ -915,7 +968,7 @@ LAB_USER = """把下面这段小说原文拆成 {{limit}} 个镜头，并为每�
 - 每个镜头都要写满，两条提示词都不许留空"""
 
 
-async def quick_prompts(llm, text, limit=4, progress=None):
+async def quick_prompts(llm, text, limit=4, progress=None, world=None):
     """一次性把一段正文拆成镜头并写出中英出图串。不碰数据库。"""
     text = (text or '').strip()
     if not text:
@@ -931,8 +984,8 @@ async def quick_prompts(llm, text, limit=4, progress=None):
     t0 = time.time()
     raw = await chat(llm, [
         {'role': 'system', 'content': prompt_of(llm, 'labSys')},
-        {'role': 'user', 'content': _fill(prompt_of(llm, 'labUser'), PROMPT_LABELS['labUser'],
-                                          limit=limit, body=text[:4000])},
+        {'role': 'user', 'content': world_block(world) + _fill(
+            prompt_of(llm, 'labUser'), PROMPT_LABELS['labUser'], limit=limit, body=text[:4000])},
     ], temperature=0.5)
     _note(progress, '返回 %d 字，解析中（%.1fs）' % (len(raw or ''), time.time() - t0))
     data = parse_loose(raw)

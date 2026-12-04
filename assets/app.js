@@ -602,6 +602,13 @@ function isZh() { return APP.lang === 'zh'; }
 function scenePrompt(s) { return isZh() ? (s.promptZh || '') : (s.promptEn || ''); }
 function charPrompt(c) { return isZh() ? (c.promptZh || '') : (c.promptEn || ''); }
 
+/* 作品类型（古装 / 现代 / 民国…）只给一句粗标签，出图时接在风格词后面 */
+function worldWords(zh) {
+  const w = (APP.book && APP.book.world) || {};
+  const v = zh ? w.era : (w.eraEn || w.era);
+  return String(v || '').trim();
+}
+
 function composePrompt(scene) {
   if (!scene) return '';
   if (scene.promptOverride && scene.promptOverride.trim()) return scene.promptOverride.trim();
@@ -610,6 +617,9 @@ function composePrompt(scene) {
   const parts = [];
   const style = zh ? (APP.settings.styleZh || APP.settings.style) : APP.settings.style;
   if (style) parts.push(trimTail(style));
+  // 作品类型放在风格词之后、角色卡之前：服装细节由角色卡最后压住
+  const world = worldWords(zh);
+  if (world) parts.push(trimTail(world));
   resolveChars(scene.characters).forEach(c => {
     const t = charPrompt(c);
     if (t) parts.push(trimTail(t));
@@ -925,9 +935,40 @@ function setAsReference(scene, rec) {
 }
 
 /* ============ 作品库（多本小说互相独立，可随时切回） ============ */
+
+/* 作品级类型标签：中英各一列。点「分析正文」按全书抽样判断，之后可手工改 */
+const WORLD_ROWS = [
+  ['era', 'eraEn', '作品类型', '古代仙侠 / 现代都市'],
+];
+
+function worldEditorHtml(book) {
+  const w = (book && book.world) || {};
+  return WORLD_ROWS.map(([zh, en, label, ph]) => `
+    <div class="mrow">
+      <div class="mfield"><label>${label} · 中文</label>
+        <input id="w_${zh}" value="${esc(w[zh] || '')}" placeholder="${esc(ph)}"></div>
+      <div class="mfield"><label>${label} · EN</label>
+        <input id="w_${en}" value="${esc(w[en] || '')}" placeholder="english prompt words"></div>
+    </div>`).join('');
+}
+
+function renderWorldEditor(m) {
+  const box = m && m.querySelector('#worldBox');
+  if (box) box.innerHTML = worldEditorHtml(APP.book);
+}
+
 async function openBooks() {
   const m = openModal('作品库', `
     <div class="note">每本小说各自保存章节、场景、图片和角色库。切换作品不会丢内容，随时可以切回来。</div>
+
+    <div class="sect-title">当前作品 · 类型</div>
+    <div class="note">「分析正文」只判断作品类型（古装仙侠 / 现代都市这类粗标签），不写具体建筑、道具和服装，写细了反而会限制出图。抽样：开头几章取大段（设定最密），中段与结尾各抽一小段确认没换世界；分析完直接存到这本书上，出图时接在风格词后面。中英各一份，切 EN 出图用英文那列。</div>
+    <div id="worldBox"></div>
+    <div style="display:flex; gap:8px;">
+      <button class="mini-btn" id="btnWorldAnalyze">分析正文</button>
+      <button class="mini-btn" id="btnWorldSave">保存类型</button>
+    </div>
+
     <div id="bookGrid" class="book-grid"><div class="note">读取中…</div></div>
   `, [
     { text: '关闭', act: closeModal },
@@ -939,7 +980,50 @@ async function openBooks() {
   } catch (e) {
     toast(e.message, 'err');
   }
+  renderWorldEditor(m);
   renderBookGrid(m);
+
+  // 分析正文：后端按全书抽样判断类型，直接落库；分析完回填到输入框，不满意还能改
+  m.querySelector('#btnWorldAnalyze').onclick = async e => {
+    if (!APP.book) { toast('先导入一本小说', 'err'); return; }
+    if (!APP.settings.llm.hasKey) { toast('还没配置 AI 接口，先去设置', 'err'); return; }
+    const cur = APP.book.world || {};
+    if (WORLD_ROWS.some(([zh]) => (cur[zh] || '').trim()) &&
+        !confirm('会用分析结果覆盖当前类型标签，继续？')) return;
+    const btn = e.target;
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '分析中…';
+    try {
+      const r = await API.analyzeWorld();
+      await refreshBooks();
+      renderWorldEditor(m);
+      render();   // 最终提示词跟着换
+      toast(`已按 ${r.samples} 段样本分析完成：${r.world.era || '—'}`, 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  };
+
+  m.querySelector('#btnWorldSave').onclick = async () => {
+    if (!APP.book) { toast('先选一本作品', 'err'); return; }
+    const world = {};
+    WORLD_ROWS.forEach(([zh, en]) => {
+      world[zh] = m.querySelector('#w_' + zh).value.trim();
+      world[en] = m.querySelector('#w_' + en).value.trim();
+    });
+    try {
+      await Store.updateBook(APP.book.id, { world });
+      await refreshBooks();
+      renderWorldEditor(m);   // refreshBooks 换过 APP.book，重新回填
+      renderBookGrid(m);
+      render();               // 最终提示词跟着换
+      toast('已保存类型，之后出图会带上', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  };
 }
 
 function renderBookGrid(m) {
@@ -984,6 +1068,7 @@ async function switchBook(bid, m) {
     render();
     renderBookSwitch();
     renderBookGrid(m);
+    renderWorldEditor(m);   // 类型是每本书一份，切换后要跟着换
     toast('已切换到《' + APP.book.title + '》', 'ok');
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -1018,6 +1103,7 @@ async function deleteBook(b, m) {
     }
     renderBookSwitch();
     renderBookGrid(m);
+    renderWorldEditor(m);   // 删掉当前作品后，类型编辑区要换成新的当前作品
     toast('已删除《' + b.title + '》', 'ok');
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -2556,10 +2642,12 @@ async function openSnipDetail(sp) {
 
 /* ============ 自定义出图（粘正文生成提示词，挑一条直接出图并存历史） ============ */
 function withStyle(prompt) {
-  const style = (isZh() ? (APP.settings.styleZh || APP.settings.style) : APP.settings.style) || '';
+  const zh = isZh();
+  const style = (zh ? (APP.settings.styleZh || APP.settings.style) : APP.settings.style) || '';
   const head = style.trim().replace(/[,，\s]+$/, '');
+  // 和分镜出图一样，风格词后面接作品类型
   const body = String(prompt || '').trim();
-  return [head, body].filter(Boolean).join(', ');
+  return [head, worldWords(zh), body].filter(Boolean).join(', ');
 }
 
 async function copyText(text) {
@@ -2889,6 +2977,7 @@ function openSettings() {
       <textarea id="setStyle" rows="2">${esc(s.style)}</textarea></div>
     <div class="mfield"><label>中文风格词 · 切到中文模式时用；留空则沿用上面那份英文风格词</label>
       <textarea id="setStyleZh" rows="2">${esc(s.styleZh || '')}</textarea></div>
+    <div class="note">作品类型（古装 / 现代 / 民国…）是每本书自己的设定，不在这里：打开「作品库 → 当前作品 · 类型」，点「分析正文」自动判断，也可以直接手填。</div>
     </div>
 
     <div class="set-pane" data-pane="comfy">

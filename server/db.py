@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS books (
   source_hash TEXT,
   source_size INTEGER,
   note TEXT,
+  world TEXT,
   created_at INTEGER,
   updated_at INTEGER,
   ord INTEGER
@@ -208,7 +209,9 @@ def init():
             _ensure_cols(c, table, ('book_id',))
             c.execute('CREATE INDEX IF NOT EXISTS idx_%s_book ON %s(book_id)' % (table, table))
         # 作品按小说文件内容去重：补 source_hash / source_size
-        _ensure_cols(c, 'books', (('source_hash', 'TEXT'), ('source_size', 'INTEGER')))
+        # world：作品类型标签 {era, eraEn}，存 JSON（只说古装/现代这类大类）
+        _ensure_cols(c, 'books', (('source_hash', 'TEXT'), ('source_size', 'INTEGER'),
+                                  ('world', 'TEXT')))
         c.execute('CREATE INDEX IF NOT EXISTS idx_books_hash ON books(source_hash)')
         _ensure_book(c)
 
@@ -263,6 +266,8 @@ def book_out(r):
         'source': r['source'] or '',
         'sourceSize': (r['source_size'] or 0) if 'source_size' in keys else 0,
         'note': r['note'] or '',
+        # 作品类型：{era, eraEn}
+        'world': _loads(r['world'], {}) if 'world' in keys else {},
         'createdAt': r['created_at'] or 0,
         'updatedAt': r['updated_at'] or 0,
     }
@@ -343,7 +348,7 @@ def create_book(title, source='', source_hash='', source_size=0):
 
 BOOK_COLS = {
     'title': 'title', 'source': 'source', 'note': 'note',
-    'sourceHash': 'source_hash', 'sourceSize': 'source_size',
+    'sourceHash': 'source_hash', 'sourceSize': 'source_size', 'world': 'world',
 }
 
 
@@ -352,7 +357,12 @@ def update_book(bid, **fields):
     for k, col in BOOK_COLS.items():
         if k in fields:
             v = fields[k]
-            vals[col] = int(v or 0) if col == 'source_size' else v
+            if col == 'source_size':
+                v = int(v or 0)
+            elif col == 'world' and not isinstance(v, str):
+                # world 是对象，SQLite 只认标量，这里压成 JSON 文本
+                v = json.dumps(v or {}, ensure_ascii=False)
+            vals[col] = v
     if 'title' in vals:
         vals['title'] = (vals['title'] or '').strip() or '未命名作品'
     vals['updated_at'] = _now()
