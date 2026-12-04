@@ -218,29 +218,114 @@ function scenesOf(chapterId) {
   return sceneIdx.get(chapterId) || [];
 }
 
+/* ---- 章节侧栏：滚动分批渲染 ----
+   两千多章一次性建满 li 会把主线程堵住（实测「卡一下」的主因），
+   这里只渲染当前这一段窗口，滚到上/下边界再补一页；跳章、切书、刷新恢复章节时窗口跟着目标章走。 */
+const SIDE_PAGE = 120;                                    // 一页渲染多少章
+let sideWin = { start: 0, end: 0, src: null };            // 已渲染区间的 [start, end)
+let sideFollowId = null;                                 // 上次窗口跟随的是哪一章
+let sideScrollLock = false;                              // 重建 / 补页期间丢掉多余的 scroll 事件
+
+/* 单个章节条目：重建和补页共用同一份模板 */
+function chapterItem(ch) {
+  const ss = scenesOf(ch.id);
+  const withImg = ss.filter(s => s.latestImageId).length;
+  const li = el('li', APP.curChapter && APP.curChapter.id === ch.id ? 'active' : '');
+  li.innerHTML = `
+    <span class="ci-title">${esc(ch.title)}</span>
+    <span class="ci-meta">
+      <span>${ch.words} 字</span>
+      ${ss.length ? `<span>${ss.length} 场</span>` : ''}
+      ${withImg ? `<span class="done">${withImg} 图</span>` : ''}
+    </span>`;
+  li.onclick = () => gotoChapter(ch);
+  return li;
+}
+
+/* 把窗口挪到包含 idx 的那一页；目标已在窗口里就不动，
+   免得用户往上翻了几页后再点其中一条，列表被收回成单页 */
+function sideWindowTo(idx) {
+  if (sideWin.src === APP.chapters && idx >= sideWin.start && idx < sideWin.end) return;
+  const len = APP.chapters.length;
+  const start = Math.max(0, Math.min(Math.floor(idx / SIDE_PAGE) * SIDE_PAGE, Math.max(0, len - SIDE_PAGE)));
+  sideWin = { start, end: Math.min(len, start + SIDE_PAGE), src: APP.chapters };
+}
+
+/* 滚到底：只在尾部追加，已有条目不动，滚动位置自然不受影响 */
+function sideAppendMore() {
+  const len = APP.chapters.length;
+  if (sideWin.src !== APP.chapters || sideWin.end >= len) return;
+  const to = Math.min(len, sideWin.end + SIDE_PAGE);
+  const frag = document.createDocumentFragment();
+  for (let i = sideWin.end; i < to; i++) frag.appendChild(chapterItem(APP.chapters[i]));
+  $('#chapterList').appendChild(frag);
+  sideWin.end = to;
+}
+
+/* 滚到顶：往头部补一页。用 scrollHeight 的增量把 scrollTop 顶回来，
+   否则视口里的内容会整体往下跳一屏 */
+function sidePrependMore() {
+  if (sideWin.src !== APP.chapters || sideWin.start <= 0) return;
+  const ul = $('#chapterList');
+  const from = Math.max(0, sideWin.start - SIDE_PAGE);
+  const before = ul.scrollHeight;
+  const frag = document.createDocumentFragment();
+  for (let i = from; i < sideWin.start; i++) frag.appendChild(chapterItem(APP.chapters[i]));
+  ul.insertBefore(frag, ul.firstChild);
+  sideWin.start = from;
+  ul.scrollTop += ul.scrollHeight - before;
+}
+
+/* 侧栏滚到边界才补页：一帧最多处理一次，别让 scroll 事件把补页刷成连发。
+   顶部阈值取得很小，要求真的滚到最上面，避免跳章后刚定位就往上补一页。 */
+function onSideScroll() {
+  if (sideScrollLock || sideWin.src !== APP.chapters) return;
+  const ul = $('#chapterList');
+  const bottom = ul.scrollTop + ul.clientHeight >= ul.scrollHeight - 240;
+  const top = ul.scrollTop <= 8 && sideWin.start > 0;
+  if (!bottom && !top) return;
+  if (bottom && sideWin.end >= APP.chapters.length) return;
+  sideScrollLock = true;
+  requestAnimationFrame(() => {
+    if (bottom) sideAppendMore(); else sidePrependMore();
+    sideScrollLock = false;
+  });
+}
+
 function renderSidebar() {
   const ul = $('#chapterList');
-  ul.innerHTML = '';
   const totalScenes = APP.scenes.length;
   $('#chapterStats').textContent = APP.chapters.length
     ? `${APP.chapters.length} 章 · ${totalScenes} 场`
     : '';
   $('#sidebarEmpty').classList.toggle('hidden', APP.chapters.length > 0);
 
-  APP.chapters.forEach(ch => {
-    const ss = scenesOf(ch.id);
-    const withImg = ss.filter(s => s.latestImageId).length;
-    const li = el('li', APP.curChapter && APP.curChapter.id === ch.id ? 'active' : '');
-    li.innerHTML = `
-      <span class="ci-title">${esc(ch.title)}</span>
-      <span class="ci-meta">
-        <span>${ch.words} 字</span>
-        ${ss.length ? `<span>${ss.length} 场</span>` : ''}
-        ${withImg ? `<span class="done">${withImg} 图</span>` : ''}
-      </span>`;
-    li.onclick = () => gotoChapter(ch);
-    ul.appendChild(li);
-  });
+  const cur = APP.curChapter;
+  if (!APP.chapters.length) {
+    ul.innerHTML = '';
+    sideWin = { start: 0, end: 0, src: APP.chapters };
+    sideFollowId = null;
+    return;
+  }
+  const curIdx = cur ? Math.max(0, APP.chapters.findIndex(c => c.id === cur.id)) : 0;
+  // 只有换书、或当前章变了才让窗口跟着走；同一章内的重绘保持用户自己滚到的那一段
+  const follow = sideWin.src !== APP.chapters || (cur && sideFollowId !== cur.id);
+  if (follow) { sideWindowTo(curIdx); sideFollowId = cur ? cur.id : null; }
+
+  const keepTop = ul.scrollTop;   // 同段重绘（选场景等）别把列表位置弹回顶部
+  const frag = document.createDocumentFragment();
+  for (let i = sideWin.start; i < sideWin.end; i++) frag.appendChild(chapterItem(APP.chapters[i]));
+  sideScrollLock = true;          // 重建会让 scrollTop 归零，顺带产生的 scroll 事件要丢掉
+  ul.innerHTML = '';
+  ul.appendChild(frag);
+  ul.scrollTop = keepTop;
+  requestAnimationFrame(() => { sideScrollLock = false; });
+
+  // 当前章刚变过：把选中条滚进视野。两千多章里不滚过去，左侧看起来就像「没选中」
+  if (follow) {
+    const li = ul.querySelector('li.active');
+    if (li) requestAnimationFrame(() => li.scrollIntoView({ block: 'center' }));
+  }
 }
 
 /* 切章：换当前章 + 清选中 + 记进度，侧栏跟着把当前章滚进可见区 */
@@ -249,9 +334,7 @@ function gotoChapter(ch) {
   APP.curChapter = ch;
   APP.curScene = null;
   rememberChapter();
-  render();
-  const li = $('#chapterList li.active');
-  if (li) li.scrollIntoView({ block: 'nearest' });
+  render();        // 侧栏选中 / 滚进可见区都在 renderSidebar 里统一处理
   closeDrawer();   // 手机端点完章节就把抽屉收起来，好看到正文
 }
 
@@ -3572,6 +3655,8 @@ function bind() {
     $('.topbar').classList.toggle('menu-open');
   };
   $('#drawerMask').onclick = closeDrawer;
+  // 章节侧栏：滚到上/下边界再补一页，几千章也不会一次性建满 DOM
+  $('#chapterList').addEventListener('scroll', onSideScroll, { passive: true });
   // 点顶栏以外的地方，或点了面板里的按钮，都把「更多」收起来
   document.addEventListener('click', e => {
     if (!e.target.closest || !e.target.closest('.topbar') || e.target.closest('.topbar-actions button')) closeMoreMenu();
