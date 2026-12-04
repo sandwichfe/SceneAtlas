@@ -6,6 +6,9 @@ import time
 
 import httpx
 
+# 模型偶尔在 JSON 里留个尾逗号，解析失败时先去掉再试一次
+_TRAILING_COMMA = re.compile(r',\s*([\]}])')
+
 
 def _flat_text(v):
     """模型偶尔把单值字段写成数组 / 对象，统一压成一行文本。"""
@@ -309,9 +312,8 @@ def parse_loose(text):
     try:
         return json.loads(body)
     except Exception:
-        import re
-        body = re.sub(r',\s*([\]}])', r'\1', body)
-        return json.loads(body)
+        # 模型偶尔留个尾逗号，去掉再解析一次
+        return json.loads(_TRAILING_COMMA.sub(r'\1', body))
 
 
 def _reply(data):
@@ -395,6 +397,18 @@ async def _tiny_chat(cli, llm):
         raise LLMError('AI 接口 %s：%s' % (r.status_code, r.text[:300]))
 
 
+def _models_of(data):
+    """/models 的返回可能是 {'data': [...]}，也可能直接是数组；统一成去重的名字列表。"""
+    items = data.get('data') if isinstance(data, dict) else data
+    models, seen = [], set()
+    for it in (items or []):
+        mid = str((it.get('id') if isinstance(it, dict) else it) or '').strip()
+        if mid and mid not in seen:
+            seen.add(mid)
+            models.append(mid)
+    return models
+
+
 async def probe(llm):
     """测试连接 + 拉模型列表，返回 (models, note)"""
     base = _base(llm)
@@ -413,13 +427,7 @@ async def probe(llm):
     except httpx.HTTPError as e:
         raise LLMError('连不上 %s：%s' % (base, e))
 
-    items = data.get('data') if isinstance(data, dict) else data
-    models, seen = [], set()
-    for it in (items or []):
-        mid = str((it.get('id') if isinstance(it, dict) else it) or '').strip()
-        if mid and mid not in seen:
-            seen.add(mid)
-            models.append(mid)
+    models = _models_of(data)
     if not models:
         raise LLMError('接口通了但没返回模型列表，确认 Base URL 里要不要带 /v1')
     return models, ''
@@ -447,14 +455,7 @@ async def probe_image(conf):
     if r.status_code >= 400:
         raise LLMError('图像接口 %s：%s' % (r.status_code, r.text[:300]))
 
-    data = r.json()
-    items = data.get('data') if isinstance(data, dict) else data
-    models, seen = [], set()
-    for it in (items or []):
-        mid = str((it.get('id') if isinstance(it, dict) else it) or '').strip()
-        if mid and mid not in seen:
-            seen.add(mid)
-            models.append(mid)
+    models = _models_of(r.json())
     if not models:
         return [], '接口通了但没返回模型列表，确认 Base URL 里要不要带 /v1'
     return models, ''

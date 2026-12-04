@@ -12,8 +12,8 @@ import json
 import os
 import re
 import time
-import uuid
 from collections import Counter
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -116,15 +116,22 @@ def public_settings(s):
 
 # ---------------- app ----------------
 
-app = FastAPI(title='场景绘卷')
-
 CANCELED = set()
 
 
-@app.on_event('startup')
-async def _startup():
+@asynccontextmanager
+async def lifespan(_app):
+    """启动：建库并补齐老库的列，然后拉起串行出图 worker。
+
+    换成 lifespan 是因为 on_event 在新版 FastAPI 里已被标为废弃。
+    worker_loop 定义在文件后面，这里只是登记协程，运行时才会引用。
+    """
     db.init()
     asyncio.create_task(worker_loop())
+    yield
+
+
+app = FastAPI(title='场景绘卷', lifespan=lifespan)
 
 
 # ---------------- meta / settings ----------------
@@ -308,6 +315,16 @@ def search(q: str = '', perChapter: int = 5):
 MAX_IMPORT_BYTES = 40 * 1024 * 1024
 
 
+def _import_result(chs, raw, name):
+    """导入接口的统一返回：章节列表 + 内容哈希（同一个文件/同一段文本不重复建书）。"""
+    return {
+        'chapters': chs,
+        'sourceHash': hashlib.sha256(raw).hexdigest(),
+        'sourceName': name,
+        'sourceSize': len(raw),
+    }
+
+
 @app.post('/api/import/text')
 async def import_text(req: Request):
     """粘贴进来的正文：切章后返回章节列表 + 内容哈希（同文本不重复建书）"""
@@ -318,13 +335,7 @@ async def import_text(req: Request):
     chs = importer.split_chapters(text)
     if not chs:
         raise HTTPException(400, '没有切出章节')
-    raw = text.encode('utf-8')
-    return {
-        'chapters': chs,
-        'sourceHash': hashlib.sha256(raw).hexdigest(),
-        'sourceName': '',
-        'sourceSize': len(raw),
-    }
+    return _import_result(chs, text.encode('utf-8'), '')
 
 
 @app.post('/api/import/file')
@@ -345,12 +356,7 @@ async def import_file(file: UploadFile = File(...)):
         raise HTTPException(400, str(e))
     if not chs:
         raise HTTPException(400, '没有解析出章节')
-    return {
-        'chapters': chs,
-        'sourceHash': hashlib.sha256(data).hexdigest(),
-        'sourceName': filename,
-        'sourceSize': len(data),
-    }
+    return _import_result(chs, data, filename)
 
 
 # ---------------- scenes ----------------
@@ -461,65 +467,48 @@ def _piece_at(text, start, end):
     return ps, pe, text[ps:pe].strip()
 
 
-def _collect_occurrences(chs, name_list):
-    """在一本书的全部章节里检索一组称呼，返回 (次数, 涉及章节, 片段)。
-    次数按全量算，片段只留前 OCC_HIT_LIMIT 处。"""
-    count = 0
-    chapters = []
-    hits = []
+def _name_pattern(names):
+    """把一组称呼编成一条正则：长名字排在前面，短名字不会抢走长名字里的字。"""
+    names = [n for n in (names or []) if n]
+    if not names:
+        return None
+    return re.compile('|'.join(re.escape(n) for n in sorted(names, key=len, reverse=True)))
+
+
+def _occurrences(chs, name_list, offset=0, limit=None):
+    """全书检索一组称呼，返回 (次数, 涉及章节, 片段, 片段总数)。
+
+    次数按全量算；片段只留一页：列表页传 limit=None 就取前 OCC_HIT_LIMIT 处，
+    弹窗翻页传 offset/limit 就取 [offset, offset+limit) 这一页（这时第四个返回值 total
+    才是全量片段数，前端靠它判断还有没有下一页；列表页那两个值不用）。
+    同一段原文只算一处，按 (章节, 段落起点) 去重。
+    一条正则扫一遍，比「每个称呼各 count 一次、再 find 一遍」快得多。
+    """
+    pat = _name_pattern(name_list)
+    if pat is None:
+        return 0, [], [], 0
+    cap = OCC_HIT_LIMIT if limit is None else limit
+    count, chapters, hits, total = 0, [], [], 0
+    seen = set()
     for ch in chs:
         text = ch.get('content') or ''
         if not text:
             continue
         n_here = 0
-        for n in name_list:
-            cnt = text.count(n)
-            if not cnt:
+        for m in pat.finditer(text):
+            n_here += 1
+            if limit is None and len(hits) >= cap:
+                continue      # 列表页只看前 cap 处，攒够了就不必再切片段，次数照样数
+            ps, pe, snip = _piece_at(text, m.start(), m.end())
+            key = (ch['id'], ps)
+            if not snip or key in seen:
                 continue
-            n_here += cnt
-            pos = text.find(n)
-            while pos >= 0 and len(hits) < OCC_HIT_LIMIT:
-                ps, pe, snip = _piece_at(text, pos, pos + len(n))
-                if snip and not any(h['chapterId'] == ch['id'] and h['start'] == ps for h in hits):
-                    hits.append({'chapterId': ch['id'], 'idx': ch['idx'], 'title': ch['title'],
-                                 'start': ps, 'end': pe, 'snippet': snip, 'name': n})
-                pos = text.find(n, pos + len(n))
-        if n_here:
-            count += n_here
-            chapters.append({'id': ch['id'], 'idx': ch['idx'],
-                             'title': ch['title'], 'count': n_here})
-    return count, chapters, hits
-
-
-def _occurrence_page(chs, name_list, offset=0, limit=OCC_PAGE_SIZE):
-    """分页取片段：整本扫一遍，次数和片段总数按全量算，只留 [offset, offset+limit) 这一页。
-    和 _collect_occurrences 的区别是不提前收手，否则翻到后面就没内容了。"""
-    count = 0
-    chapters = []
-    hits = []
-    seen = set()       # (章节, 段落起点)：同一段原文只算一处
-    total = 0
-    for ch in chs:
-        text = ch.get('content') or ''
-        if not text:
-            continue
-        n_here = 0
-        for n in name_list:
-            cnt = text.count(n)
-            if not cnt:
-                continue
-            n_here += cnt
-            pos = text.find(n)
-            while pos >= 0:
-                ps, pe, snip = _piece_at(text, pos, pos + len(n))
-                key = (ch['id'], ps)
-                if snip and key not in seen:
-                    seen.add(key)
-                    if offset <= total < offset + limit:
-                        hits.append({'chapterId': ch['id'], 'idx': ch['idx'], 'title': ch['title'],
-                                     'start': ps, 'end': pe, 'snippet': snip, 'name': n})
-                    total += 1
-                pos = text.find(n, pos + len(n))
+            seen.add(key)
+            # 翻页模式只收落在本页窗口里的；列表页上面已保证没攒够 cap
+            if limit is None or offset <= total < offset + cap:
+                hits.append({'chapterId': ch['id'], 'idx': ch['idx'], 'title': ch['title'],
+                             'start': ps, 'end': pe, 'snippet': snip, 'name': m.group(0)})
+            total += 1
         if n_here:
             count += n_here
             chapters.append({'id': ch['id'], 'idx': ch['idx'],
@@ -533,7 +522,7 @@ def character_occurrences():
     chs = db.list_chapters()
     stats = {}
     for c in db.list_characters():
-        count, chapters, hits = _collect_occurrences(chs, _char_names(c))
+        count, chapters, hits, _total = _occurrences(chs, _char_names(c))
         stats[c['id']] = {'id': c['id'], 'name': c['name'], 'aliases': c.get('aliases') or [],
                           'count': count, 'chapters': chapters, 'hits': hits}
     # 出场多的排前面，前端直接按这个顺序显示
@@ -549,7 +538,7 @@ def character_occurrences_preview(name: str = '', offset: int = 0, limit: int = 
         raise HTTPException(400, '名字太短，先在正文里确认一下')
     offset = max(0, offset)
     limit = max(1, min(limit, 50))
-    count, chapters, hits, total = _occurrence_page(db.list_chapters(), [name], offset, limit)
+    count, chapters, hits, total = _occurrences(db.list_chapters(), [name], offset, limit)
     return {'id': '', 'name': name, 'aliases': [], 'count': count, 'chapters': chapters,
             'hits': hits, 'total': total, 'offset': offset, 'limit': limit}
 
@@ -563,7 +552,7 @@ def character_occurrence_page(cid: str, offset: int = 0, limit: int = OCC_PAGE_S
     ch = db.char_out(c)
     offset = max(0, offset)
     limit = max(1, min(limit, 50))
-    count, chapters, hits, total = _occurrence_page(db.list_chapters(), _char_names(ch), offset, limit)
+    count, chapters, hits, total = _occurrences(db.list_chapters(), _char_names(ch), offset, limit)
     return {'id': cid, 'name': ch['name'], 'aliases': ch['aliases'], 'count': count,
             'chapters': chapters, 'hits': hits, 'total': total, 'offset': offset, 'limit': limit}
 
@@ -697,38 +686,36 @@ def _guess_names(chs):
 
     # 再用「全文次数 ÷ 说话次数」把普通词筛掉：人名一直以同一个称呼登场，
     # 副词和名词（还是、已经、说道）则撒得到处都是，比值会畸高。
+    # 全文计数用一条正则扫一遍，比「每个候选各 str.count 一次」快一两个数量级。
     names = [n for n, _ in raw]
     total = Counter()
-    for ch in chs:
-        text = ch.get('content') or ''
-        if not text:
-            continue
-        for n in names:
-            total[n] += text.count(n)
+    pat = _name_pattern(names)
+    if pat is not None:
+        for ch in chs:
+            total.update(m.group(0) for m in pat.finditer(ch.get('content') or ''))
     return [(n, c) for n, c in raw if total[n] <= c * SCAN_GUESS_RATIO][:SCAN_GUESS_CAP]
 
 
 def _count_names_in_book(names, chs):
     """全书字面计数：名字发现靠抽样，出现次数靠这一步，覆盖全书。
-    名单里互为子串时（"陈平安" 和 "平安"），长名字先统计再占位替换，
-    否则"平安"会把"陈平安"里的两个字也数一遍。"""
+    名单里互为子串时（"陈平安" 和 "平安"），正则按「长名字优先」匹配，
+    短名字不会把"陈平安"里的两个字也数一遍。"""
     stats = {n: {'name': n, 'count': 0, 'chapters': []} for n in names}
-    ordered = sorted(names, key=len, reverse=True)
-    # 统计完"含有别人的长名字"之后把它挖掉，短名字就不会重复数到它的字数。
-    # 只挑这类名字做替换，大多数情况下零额外开销。
-    mask_after = {m for m in names if any(m != n and n in m for n in names)}
+    pat = _name_pattern(names)
+    if pat is None:
+        return []
     for ch in chs:
         text = ch.get('content') or ''
         if not text:
             continue
-        for n in ordered:
-            c = text.count(n)
-            if c:
-                stats[n]['count'] += c
-                stats[n]['chapters'].append({'idx': ch['idx'], 'title': ch['title'], 'count': c})
-            if n in mask_after:
-                text = text.replace(n, '\x00')
-    return sorted((v for v in stats.values() if v['count']), key=lambda x: -x['count'])
+        here = Counter(m.group(0) for m in pat.finditer(text))
+        for n, c in here.items():
+            stats[n]['count'] += c
+            stats[n]['chapters'].append({'idx': ch['idx'], 'title': ch['title'], 'count': c})
+    items = [v for v in stats.values() if v['count']]
+    for v in items:
+        v['chapters'].sort(key=lambda x: x['idx'])
+    return sorted(items, key=lambda x: -x['count'])
 
 
 @app.post('/api/characters/scan')
@@ -737,7 +724,9 @@ async def characters_scan(req: Request):
     段数按章节数自动定（每 50 章一个采样点，12~80 段），分批发避免上下文超限。
     名字发现是抽样的，出现次数是全书精确的（本地检索）。"""
     body = await req.json()
-    chs = db.list_chapters()
+    # 整本正文读出来、以及后面两轮全书字面扫描都很吃 CPU，
+    # 丢到线程里跑，免得把事件循环卡住（出图 worker 的轮询也在这条 loop 上）。
+    chs = await asyncio.to_thread(db.list_chapters)
     if not chs:
         raise HTTPException(400, '还没有导入正文')
     samples = _scan_samples(chs, body.get('chapters') or None)
@@ -746,80 +735,82 @@ async def characters_scan(req: Request):
 
     cfg = load_settings()['llm']
     st, note = start_extract_log('__scan__')
-    note('全书 %d 章 → 抽 %d 段，每段取开头 %d 字' % (len(chs), len(samples), SCAN_SAMPLE_CHARS))
+    # 全程包在 try/finally 里：中途任何一步抛异常，日志也得收尾，
+    # 否则前端会一直显示「运行中」。
+    try:
+        note('全书 %d 章 → 抽 %d 段，每段取开头 %d 字' % (len(chs), len(samples), SCAN_SAMPLE_CHARS))
 
-    # 分批喂模型：一次塞太多段会撑爆上下文，也看不出进度。
-    # 单批失败（模型复读把输出额度耗尽）只跳过这一批，前面攒到的名字照样用。
-    names, seen = [], set()
-    batches = (len(samples) + SCAN_BATCH_SEGMENTS - 1) // SCAN_BATCH_SEGMENTS
-    step = -(-len(samples) // batches)   # 段数均摊到各批，避免最后一批只剩孤零零一段
+        # 分批喂模型：一次塞太多段会撑爆上下文，也看不出进度。
+        # 单批失败（模型复读把输出额度耗尽）只跳过这一批，前面攒到的名字照样用。
+        names, seen = [], set()
+        batches = (len(samples) + SCAN_BATCH_SEGMENTS - 1) // SCAN_BATCH_SEGMENTS
+        step = -(-len(samples) // batches)   # 段数均摊到各批，避免最后一批只剩孤零零一段
 
-    async def scan_part(part):
-        try:
-            return await llm.scan_names(cfg, part)
-        except Exception as e:
-            note('  这批失败：%s' % e)
-        if len(part) == 1:
-            note('  跳过 %s' % (part[0].get('title') or ''))
-            return []
-        # 整批跑飞时改成逐段重试：输入越短，思考越短，通常能救回来
-        note('  改成逐段重试')
-        out = []
-        for one in part:
-            title = one.get('title') or ''
+        async def scan_part(part):
             try:
-                got = await llm.scan_names(cfg, [one])
-                out += got
-                note('  %s · %d 个名字' % (title, len(got)))
+                return await llm.scan_names(cfg, part)
             except Exception as e:
-                note('  跳过 %s：%s' % (title, e))
-        return out
+                note('  这批失败：%s' % e)
+            if len(part) == 1:
+                note('  跳过 %s' % (part[0].get('title') or ''))
+                return []
+            # 整批跑飞时改成逐段重试：输入越短，思考越短，通常能救回来
+            note('  改成逐段重试')
+            out = []
+            for one in part:
+                title = one.get('title') or ''
+                try:
+                    got = await llm.scan_names(cfg, [one])
+                    out += got
+                    note('  %s · %d 个名字' % (title, len(got)))
+                except Exception as e:
+                    note('  跳过 %s：%s' % (title, e))
+            return out
 
-    for i in range(batches):
-        part = samples[i * step:(i + 1) * step]
-        note('第 %d/%d 批 · %s' % (i + 1, batches, '、'.join(s['title'] for s in part)))
-        for n in await scan_part(part):
-            if n not in seen:
-                seen.add(n)
-                names.append(n)
-        note('累计 %d 个候选名字' % len(names))
-    if not names:
-        note('抽样没拿到名字，继续走台词召回')
-
-    # 启发式召回：把抽样没碰到、但有台词的角色补进来
-    note('启发式召回：扫全书「名字 + 说话动词」…')
-    guessed = _guess_names(chs)
-    fresh = [n for n, _ in guessed if n not in seen]
-    note('抓到 %d 个高频候选，其中 %d 个是新的' % (len(guessed), len(fresh)))
-    if fresh:
-        # 候选可能几百个，一次全塞进去模型容易在思考阶段就耗尽额度，按小批切
-        parts = [fresh[i:i + SCAN_CONFIRM_BATCH]
-                 for i in range(0, len(fresh), SCAN_CONFIRM_BATCH)]
-        note('让模型确认这 %d 个候选（分 %d 批）…' % (len(fresh), len(parts)))
-        for i, part in enumerate(parts):
-            try:
-                got = await llm.confirm_names(cfg, part)
-            except Exception as e:
-                # 这一批确认不出来就先不塞，免得噪声污染排名
-                note('  第 %d/%d 批确认失败，跳过：%s' % (i + 1, len(parts), e))
-                continue
-            for n in got:
+        for i in range(batches):
+            part = samples[i * step:(i + 1) * step]
+            note('第 %d/%d 批 · %s' % (i + 1, batches, '、'.join(s['title'] for s in part)))
+            for n in await scan_part(part):
                 if n not in seen:
                     seen.add(n)
                     names.append(n)
-            note('  第 %d/%d 批完成，累计 %d 个候选名字' % (i + 1, len(parts), len(names)))
+            note('累计 %d 个候选名字' % len(names))
+        if not names:
+            note('抽样没拿到名字，继续走台词召回')
 
-    if not names:
+        # 启发式召回：把抽样没碰到、但有台词的角色补进来
+        note('启发式召回：扫全书「名字 + 说话动词」…')
+        guessed = await asyncio.to_thread(_guess_names, chs)
+        fresh = [n for n, _ in guessed if n not in seen]
+        note('抓到 %d 个高频候选，其中 %d 个是新的' % (len(guessed), len(fresh)))
+        if fresh:
+            # 候选可能几百个，一次全塞进去模型容易在思考阶段就耗尽额度，按小批切
+            parts = [fresh[i:i + SCAN_CONFIRM_BATCH]
+                     for i in range(0, len(fresh), SCAN_CONFIRM_BATCH)]
+            note('让模型确认这 %d 个候选（分 %d 批）…' % (len(fresh), len(parts)))
+            for i, part in enumerate(parts):
+                try:
+                    got = await llm.confirm_names(cfg, part)
+                except Exception as e:
+                    # 这一批确认不出来就先不塞，免得噪声污染排名
+                    note('  第 %d/%d 批确认失败，跳过：%s' % (i + 1, len(parts), e))
+                    continue
+                for n in got:
+                    if n not in seen:
+                        seen.add(n)
+                        names.append(n)
+                note('  第 %d/%d 批完成，累计 %d 个候选名字' % (i + 1, len(parts), len(names)))
+
+        if not names:
+            raise HTTPException(400, '没扫到任何人物：AI 接口可能不可用，看「调用过程」里的报错')
+
+        note('开始全书计数：%d 个名字 × %d 章' % (len(names), len(chs)))
+        items = await asyncio.to_thread(_count_names_in_book, names, chs)
+        note('完成：%d 个名字在正文里出现过' % len(items))
+        # 落库：扫描要花钱，结果按作品留一份，重扫直接覆盖
+        return db.save_char_scan(items, [s['title'] for s in samples], len(samples), len(guessed))
+    finally:
         st['running'] = False
-        raise HTTPException(400, '没扫到任何人物：AI 接口可能不可用，看「调用过程」里的报错')
-
-    note('开始全书计数：%d 个名字 × %d 章' % (len(names), len(chs)))
-    items = _count_names_in_book(names, chs)
-    note('完成：%d 个名字在正文里出现过' % len(items))
-    # 落库：扫描要花钱，结果按作品留一份，重扫直接覆盖
-    saved = db.save_char_scan(items, [s['title'] for s in samples], len(samples), len(guessed))
-    st['running'] = False
-    return saved
 
 
 @app.get('/api/characters/scan')
@@ -828,13 +819,17 @@ def characters_scan_saved():
     return db.get_char_scan()
 
 
-@app.post('/api/characters/{cid}/ref')
-async def character_ref(cid: str, file: UploadFile = File(...)):
-    data = await file.read()
+def _save_ref(cid, data):
+    """把图片存成角色参考图（文件名固定 cid.png），并把路径写回角色卡。"""
     name = cid + '.png'
     with open(os.path.join(db.REF_DIR, name), 'wb') as f:
         f.write(data)
     db.set_character_ref(cid, name)
+
+
+@app.post('/api/characters/{cid}/ref')
+async def character_ref(cid: str, file: UploadFile = File(...)):
+    _save_ref(cid, await file.read())
     return {'ok': True}
 
 
@@ -910,6 +905,7 @@ def image_del(iid: str):
 
 @app.post('/api/images/{iid}/as-ref/{cid}')
 def image_as_ref(iid: str, cid: str):
+    """拿已有的一张图当角色参考图（和上传参考图落到同一套文件上）。"""
     r = db.get_image(iid)
     if not r:
         raise HTTPException(404, 'image not found')
@@ -917,11 +913,7 @@ def image_as_ref(iid: str, cid: str):
     if not os.path.exists(src):
         raise HTTPException(404, 'file missing')
     with open(src, 'rb') as f:
-        data = f.read()
-    name = cid + '.png'
-    with open(os.path.join(db.REF_DIR, name), 'wb') as f:
-        f.write(data)
-    db.set_character_ref(cid, name)
+        _save_ref(cid, f.read())
     return {'ok': True}
 
 
@@ -1015,9 +1007,9 @@ async def extract_scenes(req: Request):
         raise HTTPException(400, str(e))
 
     db.delete_scenes(cid)
-    scenes = []
+    rows = []
     for r in raw:
-        s = {
+        rows.append({
             'id': db.new_id('s'),
             'chapterId': cid,
             'order': r['order'],
@@ -1039,8 +1031,10 @@ async def extract_scenes(req: Request):
             'source': r.get('source') or '',
             'srcStart': r.get('srcStart'),
             'srcEnd': r.get('srcEnd'),
-        }
-        scenes.append(db.put_scene(s))
+        })
+    # 整批落库：一条连接写完，不用一个场景开关一次
+    db.put_scenes(rows)
+    scenes = db.list_scenes(cid)
     note('落库完成：%d 个场景，总耗时 %.1fs' % (len(scenes), time.time() - st['t0']))
     st['running'] = False
     return scenes
@@ -1063,9 +1057,12 @@ async def extract_prompts(req: Request):
         note('中断：%s' % e)
         st['running'] = False
         raise HTTPException(400, str(e))
+    # 只补回改动过的那几条，仍然整批写一次
+    patched = []
     for i, patch in filled.items():
         scenes[i].update(patch)
-        db.put_scene(scenes[i])
+        patched.append(scenes[i])
+    db.put_scenes(patched)
     note('落库完成：补回 %d 个场景，总耗时 %.1fs' % (len(filled), time.time() - st['t0']))
     st['running'] = False
     return {'filled': len(filled), 'scenes': db.list_scenes(cid) if cid else db.list_scenes()}
@@ -1221,9 +1218,14 @@ async def job_cancel(jid: str):
     j = db.get_job(jid)
     if not j:
         raise HTTPException(404, 'job not found')
-    CANCELED.add(jid)
+    # 排队中的任务把状态改成 canceled 就行（worker 只取 status='queued' 的）；
+    # 只有正在跑的那个才需要打标记让 run_job 尽早收手，
+    # 否则没被 worker 取走的 id 会一直留在 CANCELED 里清不掉。
+    running = j['status'] == 'running'
+    if running:
+        CANCELED.add(jid)
     db.update_job(jid, status='canceled', stage='已取消')
-    if j['status'] == 'running':
+    if running:
         img = load_settings()['image']
         await comfy.interrupt(img.get('comfyUrl'), comfy_headers(None, img))
     return {'ok': True}
@@ -1383,33 +1385,25 @@ async def run_job(job):
         thumb = iid + '.jpg'
         _save_thumb(path, os.path.join(db.THUMB_DIR, thumb))
 
+        # 三种图只差挂载位置，先拼公共字段，再按 kind 补上归属
+        rec = {'id': iid, 'path': fname, 'thumb_path': thumb, 'kind': 'scene',
+               'chapter_id': None, 'scene_id': None, 'snip_id': None,
+               'prompt': job['prompt'], 'seed': seed_used, 'meta': meta}
         if job.get('kind') == 'snip' and job.get('snipId'):
             # 原文选段配图：只挂 images.snip_id，不碰 scenes，两套图互不影响
             snip = db.get_snip(job['snipId'])
-            db.add_image({
-                'id': iid, 'scene_id': None, 'snip_id': job['snipId'],
-                'chapter_id': (snip or {}).get('chapterId'), 'kind': 'snip',
-                'path': fname, 'thumb_path': thumb, 'prompt': job['prompt'],
-                'seed': seed_used, 'meta': meta,
-            })
+            rec.update(kind='snip', snip_id=job['snipId'],
+                       chapter_id=(snip or {}).get('chapterId'))
+            db.add_image(rec)
             db.recount_snip_images(job['snipId'])
         elif job.get('kind') == 'custom':
             # 自定义出图：不挂场景也不挂选段，只按作品留一份历史，和两套配图完全分开
-            db.add_image({
-                'id': iid, 'scene_id': None, 'snip_id': None, 'chapter_id': None,
-                'kind': 'custom',
-                'path': fname, 'thumb_path': thumb, 'prompt': job['prompt'],
-                'seed': seed_used, 'meta': meta,
-            })
+            rec['kind'] = 'custom'
+            db.add_image(rec)
         else:
-            db.add_image({
-                'id': iid, 'scene_id': job['sceneId'], 'kind': 'scene',
-                'chapter_id': (db.get_scene(job['sceneId']) or {}).get('chapterId'),
-                'path': fname, 'thumb_path': thumb, 'prompt': job['prompt'],
-                'seed': seed_used, 'meta': meta,
-            })
-
             scene = db.get_scene(job['sceneId'])
+            rec.update(scene_id=job['sceneId'], chapter_id=(scene or {}).get('chapterId'))
+            db.add_image(rec)
             if scene:
                 scene['latestImageId'] = iid
                 scene['imageCount'] = (scene.get('imageCount') or 0) + 1

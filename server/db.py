@@ -1,4 +1,5 @@
 """SQLite 数据层。所有函数都是同步的，由 FastAPI 线程池调用。"""
+import contextlib
 import json
 import os
 import sqlite3
@@ -139,44 +140,53 @@ CREATE TABLE IF NOT EXISTS jobs (
 """
 
 
+@contextlib.contextmanager
 def conn():
+    """一次调用一条连接，退出时提交并关闭。
+
+    注意 sqlite3 的 `with conn:` 只负责事务（成功提交、异常回滚），并不会关闭连接；
+    之前直接 return 连接，全靠引用计数回收，长时间跑下来文件句柄会越攒越多。
+    WAL 是写在库文件里的持久设置，只在 init() 里设一次，不必每个连接都执行。
+    """
     c = sqlite3.connect(DB_PATH, timeout=15)
     c.row_factory = sqlite3.Row
-    c.execute('PRAGMA journal_mode=WAL')
-    return c
+    try:
+        yield c
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
+
+
+def _ensure_cols(c, table, cols):
+    """老库补列：cols 里的列缺哪个补哪个，字符串形式默认按 TEXT 建。"""
+    have = {r[1] for r in c.execute('PRAGMA table_info(%s)' % table)}
+    for item in cols:
+        name, kind = (item, 'TEXT') if isinstance(item, str) else item
+        if name not in have:
+            c.execute('ALTER TABLE %s ADD COLUMN %s %s' % (table, name, kind))
 
 
 def init():
     with conn() as c:
+        c.execute('PRAGMA journal_mode=WAL')
         c.executescript(SCHEMA)
         # 老库补列：场景对应的原文片段与字符区间
-        have = {r[1] for r in c.execute('PRAGMA table_info(scenes)')}
-        for col, kind in (('source', 'TEXT'), ('src_start', 'INTEGER'), ('src_end', 'INTEGER'),
-                          ('prompt_zh', 'TEXT')):
-            if col not in have:
-                c.execute('ALTER TABLE scenes ADD COLUMN %s %s' % (col, kind))
-        # 角色卡也补一列中文出图串
-        have = {r[1] for r in c.execute('PRAGMA table_info(characters)')}
-        if 'prompt_zh' not in have:
-            c.execute('ALTER TABLE characters ADD COLUMN prompt_zh TEXT')
+        _ensure_cols(c, 'scenes', (('source', 'TEXT'), ('src_start', 'INTEGER'),
+                                   ('src_end', 'INTEGER'), ('prompt_zh', 'TEXT')))
+        # 角色卡补中文出图串；
         # 别名：同一个人的其它称呼（"阿奕""林医生"），只用于检索出场位置与频次统计
-        if 'aliases' not in have:
-            c.execute('ALTER TABLE characters ADD COLUMN aliases TEXT')
-        # 选段配图：图片与任务都要能挂到 snip 上，和场景二选一
-        have = {r[1] for r in c.execute('PRAGMA table_info(images)')}
-        if 'snip_id' not in have:
-            c.execute('ALTER TABLE images ADD COLUMN snip_id TEXT')
-        c.execute('CREATE INDEX IF NOT EXISTS idx_images_snip ON images(snip_id)')
+        _ensure_cols(c, 'characters', ('prompt_zh', 'aliases'))
+        # 选段配图：图片与任务都要能挂到 snip 上，和场景二选一；
         # 图片来源：scene=分镜 / snip=选段配图 / custom=自定义出图（不挂场景也不挂选段，只按作品留历史）
-        if 'kind' not in have:
-            c.execute('ALTER TABLE images ADD COLUMN kind TEXT')
+        _ensure_cols(c, 'images', ('snip_id', 'kind'))
+        c.execute('CREATE INDEX IF NOT EXISTS idx_images_snip ON images(snip_id)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_images_kind ON images(kind)')
         # 任务也挂 snip_id / kind：必须排在下面那段修复之前，
         # 否则老库（jobs 还没有 snip_id）一执行 j.snip_id 就直接 OperationalError。
-        have = {r[1] for r in c.execute('PRAGMA table_info(jobs)')}
-        for col in ('snip_id', 'kind'):
-            if col not in have:
-                c.execute('ALTER TABLE jobs ADD COLUMN %s TEXT' % col)
+        _ensure_cols(c, 'jobs', ('snip_id', 'kind'))
         # 老数据修复：早期 add_image 漏写 snip_id，选段配图落库后挂不上选段。
         # 用 jobs.image_id 反查补回，并把受影响选段的封面/张数重算一遍。
         fixed = c.execute(
@@ -195,15 +205,10 @@ def init():
                   "WHERE kind IS NULL")
         # 多作品：老库补 book_id 列，再把没有归属的旧数据挂到第一本书上
         for table in ('chapters', 'scenes', 'characters', 'images', 'snips'):
-            have = {r[1] for r in c.execute('PRAGMA table_info(%s)' % table)}
-            if 'book_id' not in have:
-                c.execute('ALTER TABLE %s ADD COLUMN book_id TEXT' % table)
+            _ensure_cols(c, table, ('book_id',))
             c.execute('CREATE INDEX IF NOT EXISTS idx_%s_book ON %s(book_id)' % (table, table))
         # 作品按小说文件内容去重：补 source_hash / source_size
-        have = {r[1] for r in c.execute('PRAGMA table_info(books)')}
-        for col, kind in (('source_hash', 'TEXT'), ('source_size', 'INTEGER')):
-            if col not in have:
-                c.execute('ALTER TABLE books ADD COLUMN %s %s' % (col, kind))
+        _ensure_cols(c, 'books', (('source_hash', 'TEXT'), ('source_size', 'INTEGER')))
         c.execute('CREATE INDEX IF NOT EXISTS idx_books_hash ON books(source_hash)')
         _ensure_book(c)
 
@@ -284,29 +289,32 @@ def get_book(bid=None):
     return book_out(r) if r else None
 
 
-def _book_stats(bid):
-    with conn() as c:
-        ch = c.execute('SELECT COUNT(*) n, COALESCE(SUM(words),0) w FROM chapters WHERE book_id=?',
-                       (bid,)).fetchone()
-        sc = c.execute('SELECT COUNT(*) n FROM scenes WHERE book_id=?', (bid,)).fetchone()
-        im = c.execute('SELECT COUNT(*) n FROM images WHERE book_id=?', (bid,)).fetchone()
-        cover = c.execute('SELECT id FROM images WHERE book_id=? ORDER BY created_at DESC LIMIT 1',
-                          (bid,)).fetchone()
-    return {
-        'chapters': ch['n'], 'words': ch['w'], 'scenes': sc['n'], 'images': im['n'],
-        'coverId': cover['id'] if cover else None,
-    }
+def _book_full(r):
+    """书 + 统计一起出：统计列由 _BOOK_SELECT 里的子查询带回，省掉每本书单独查四次。"""
+    d = book_out(r)
+    d.update({
+        'chapters': r['n_chapters'], 'words': r['n_words'], 'scenes': r['n_scenes'],
+        'images': r['n_images'], 'coverId': r['n_cover'],
+    })
+    return d
+
+
+# 统计放在子查询里：列表页一次取完，不必每本书再开连接、再打四条 SQL
+_BOOK_SELECT = """
+SELECT b.*,
+       (SELECT COUNT(*) FROM chapters c WHERE c.book_id=b.id) AS n_chapters,
+       (SELECT COALESCE(SUM(words),0) FROM chapters c WHERE c.book_id=b.id) AS n_words,
+       (SELECT COUNT(*) FROM scenes s WHERE s.book_id=b.id) AS n_scenes,
+       (SELECT COUNT(*) FROM images i WHERE i.book_id=b.id) AS n_images,
+       (SELECT i.id FROM images i WHERE i.book_id=b.id ORDER BY i.created_at DESC LIMIT 1) AS n_cover
+FROM books b
+"""
 
 
 def list_books():
     with conn() as c:
-        rows = c.execute('SELECT * FROM books ORDER BY updated_at DESC, ord').fetchall()
-    out = []
-    for r in rows:
-        d = book_out(r)
-        d.update(_book_stats(r['id']))
-        out.append(d)
-    return out
+        rows = c.execute(_BOOK_SELECT + 'ORDER BY b.updated_at DESC, b.ord').fetchall()
+    return [_book_full(r) for r in rows]
 
 
 def find_book_by_hash(h):
@@ -314,13 +322,9 @@ def find_book_by_hash(h):
     if not h:
         return None
     with conn() as c:
-        r = c.execute('SELECT * FROM books WHERE source_hash=? ORDER BY updated_at DESC LIMIT 1',
+        r = c.execute(_BOOK_SELECT + 'WHERE b.source_hash=? ORDER BY b.updated_at DESC LIMIT 1',
                       (h,)).fetchone()
-    if not r:
-        return None
-    d = book_out(r)
-    d.update(_book_stats(r['id']))
-    return d
+    return _book_full(r) if r else None
 
 
 def create_book(title, source='', source_hash='', source_size=0):
@@ -624,40 +628,56 @@ def get_scene(sid):
     return scene_out(r) if r else None
 
 
-def put_scene(s):
+def _scene_upsert(c, s):
+    """在给定连接上写一个场景（有则更新、无则插入），返回它所属的作品 id。"""
     vals = _scene_values(s)
+    exists = c.execute('SELECT 1 FROM scenes WHERE id=?', (s['id'],)).fetchone()
+    if exists:
+        if vals:
+            cols = list(vals.keys())
+            c.execute('UPDATE scenes SET %s WHERE id=?' % ','.join('%s=?' % k for k in cols),
+                      [vals[k] for k in cols] + [s['id']])
+    else:
+        base = {
+            'chapter_id': s.get('chapterId'),
+            'ord': s.get('order', 0),
+            'status': s.get('status') or 'pending',
+            'chars': json.dumps(s.get('characters') or [], ensure_ascii=False),
+            'objects': json.dumps(s.get('keyObjects') or [], ensure_ascii=False),
+            'image_count': s.get('imageCount', 0),
+        }
+        base.update(vals)
+        # 场景归属：优先用章节所属的书，避免跨书串数据
+        row = c.execute('SELECT book_id FROM chapters WHERE id=?', (s.get('chapterId'),)).fetchone()
+        base['book_id'] = s.get('bookId') or (row['book_id'] if row else None) or current_book_id()
+        cols = ['id'] + list(base.keys())
+        c.execute('INSERT INTO scenes (%s) VALUES (%s)' % (
+            ','.join(cols), ','.join('?' * len(cols))),
+            [s['id']] + [base[k] for k in base])
+    own = c.execute('SELECT book_id FROM scenes WHERE id=?', (s['id'],)).fetchone()
+    return own['book_id'] if own else None
+
+
+def put_scene(s):
     with conn() as c:
-        exists = c.execute('SELECT 1 FROM scenes WHERE id=?', (s['id'],)).fetchone()
-        if exists:
-            if vals:
-                cols = list(vals.keys())
-                c.execute('UPDATE scenes SET %s WHERE id=?' % ','.join('%s=?' % k for k in cols),
-                          [vals[k] for k in cols] + [s['id']])
-        else:
-            base = {
-                'chapter_id': s.get('chapterId'),
-                'ord': s.get('order', 0),
-                'status': s.get('status') or 'pending',
-                'chars': json.dumps(s.get('characters') or [], ensure_ascii=False),
-                'objects': json.dumps(s.get('keyObjects') or [], ensure_ascii=False),
-                'image_count': s.get('imageCount', 0),
-            }
-            base.update(vals)
-            # 场景归属：优先用章节所属的书，避免跨书串数据
-            row = c.execute('SELECT book_id FROM chapters WHERE id=?', (s.get('chapterId'),)).fetchone()
-            base['book_id'] = s.get('bookId') or (row['book_id'] if row else None) or current_book_id()
-            cols = ['id'] + list(base.keys())
-            c.execute('INSERT INTO scenes (%s) VALUES (%s)' % (
-                ','.join(cols), ','.join('?' * len(cols))),
-                [s['id']] + [base[k] for k in base])
-        own = c.execute('SELECT book_id FROM scenes WHERE id=?', (s['id'],)).fetchone()
-    touch_book(own['book_id'] if own else None)
+        bid = _scene_upsert(c, s)
+    touch_book(bid)
     return get_scene(s['id'])
 
 
 def put_scenes(items):
-    for s in items:
-        put_scene(s)
+    """整批写：共用一条连接、一次提交，最后只刷新一次作品时间。
+
+    原来逐个调 put_scene，一章 20 个场景要开关 40 多次连接、写 20 次 books。
+    """
+    if not items:
+        return 0
+    books = set()
+    with conn() as c:
+        for s in items:
+            books.add(_scene_upsert(c, s))
+    for bid in books:
+        touch_book(bid)
     return len(items)
 
 
@@ -697,40 +717,49 @@ def list_characters():
     return [char_out(r) for r in rows]
 
 
+def _char_upsert(c, ch):
+    """在给定连接上写一个角色（有则更新、无则插入）。"""
+    exists = c.execute('SELECT 1 FROM characters WHERE id=?', (ch['id'],)).fetchone()
+    vals = {
+        'name': ch.get('name', ''),
+        'aliases': json.dumps(ch.get('aliases') or [], ensure_ascii=False),
+        'role': ch.get('role', '配角'),
+        'appearance': ch.get('appearance', ''),
+        'wardrobe': ch.get('wardrobe', ''),
+        'props': json.dumps(ch.get('props') or [], ensure_ascii=False),
+        'description': ch.get('description', ''),
+        'prompt_en': ch.get('promptEn', ''),
+        'prompt_zh': ch.get('promptZh', ''),
+        'ord': ch.get('ord', 0),
+    }
+    if exists:
+        c.execute('UPDATE characters SET %s WHERE id=?' % ','.join('%s=?' % k for k in vals),
+                  list(vals.values()) + [ch['id']])
+    else:
+        vals['book_id'] = ch.get('bookId') or current_book_id()
+        cols = ['id'] + list(vals.keys())
+        c.execute('INSERT INTO characters (%s) VALUES (%s)' % (','.join(cols), ','.join('?' * len(cols))),
+                  [ch['id']] + list(vals.values()))
+
+
 def put_character(ch):
     with conn() as c:
-        exists = c.execute('SELECT 1 FROM characters WHERE id=?', (ch['id'],)).fetchone()
-        vals = {
-            'name': ch.get('name', ''),
-            'aliases': json.dumps(ch.get('aliases') or [], ensure_ascii=False),
-            'role': ch.get('role', '配角'),
-            'appearance': ch.get('appearance', ''),
-            'wardrobe': ch.get('wardrobe', ''),
-            'props': json.dumps(ch.get('props') or [], ensure_ascii=False),
-            'description': ch.get('description', ''),
-            'prompt_en': ch.get('promptEn', ''),
-            'prompt_zh': ch.get('promptZh', ''),
-            'ord': ch.get('ord', 0),
-        }
-        if exists:
-            c.execute('UPDATE characters SET %s WHERE id=?' % ','.join('%s=?' % k for k in vals),
-                      list(vals.values()) + [ch['id']])
-        else:
-            vals['book_id'] = ch.get('bookId') or current_book_id()
-            cols = ['id'] + list(vals.keys())
-            c.execute('INSERT INTO characters (%s) VALUES (%s)' % (','.join(cols), ','.join('?' * len(cols))),
-                      [ch['id']] + list(vals.values()))
-    with conn() as c:
+        _char_upsert(c, ch)
         r = c.execute('SELECT * FROM characters WHERE id=?', (ch['id'],)).fetchone()
     touch_book()
     return char_out(r)
 
 
 def put_characters(items):
-    for i, ch in enumerate(items):
-        ch = dict(ch)
-        ch.setdefault('ord', i)
-        put_character(ch)
+    """整批写：一条连接、一次提交，最后统一刷新作品时间（原来每个角色开关一次连接）。"""
+    if not items:
+        return list_characters()
+    with conn() as c:
+        for i, ch in enumerate(items):
+            ch = dict(ch)
+            ch.setdefault('ord', i)
+            _char_upsert(c, ch)
+    touch_book()
     return list_characters()
 
 

@@ -419,9 +419,7 @@ class _Converter:
             bound.append('分辨率')
             break
 
-        if not any(n.get('type') in ('SaveImage', 'BatchImageSaverCN', 'Image Save')
-                   and self._mode(n) == 0 for n in self.nodes.values()):
-            self.warnings.append('没找到启用的 SaveImage 节点，出图后可能取不到图片')
+        # 保存节点的检查统一放到 convert() 末尾按最终 prompt 判一次，这里不再重复
         return bound, defaults
 
 
@@ -448,7 +446,8 @@ def convert(graph, object_info, bind=True):
         raise ConvertError('这些节点没在 ComfyUI 里注册（缺少对应的 custom node）：%s'
                            % ', '.join(sorted(conv.unknown)))
     bound, defaults = conv.bind_placeholders(prompt) if bind else ([], {})
-    if not any(e['class_type'] in ('SaveImage', 'BatchImageSaverCN') for e in prompt.values()):
+    if not any(e['class_type'] in ('SaveImage', 'BatchImageSaverCN', 'Image Save')
+               for e in prompt.values()):
         conv.warnings.append('没有启用的 SaveImage 节点，任务跑完也取不到图片')
     return {'prompt': prompt, 'warnings': conv.warnings,
             'bound': sorted(set(bound), key=bound.index),

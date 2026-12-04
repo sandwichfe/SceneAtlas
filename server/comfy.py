@@ -107,6 +107,10 @@ def _proxy_hint():
     return '，'.join(ps) if ps else ''
 
 
+# 重试退避（秒），按次递增；放模块级，不必每次请求都重新建一遍
+_BACKOFF = (0.8, 1.8, 4.0, 8.0)
+
+
 # 一条连接打天下：云端 ComfyUI 的网关对「同时开几条连接」很敏感（第二条常被 RST），
 # 所以共用同一个 client、最多一条连接，请求排队串行。不按 follow_redirects 分 client——
 # 多一个 client 就是多一条连接，正是被重置的原因；重定向改成手动跟一跳。
@@ -200,7 +204,6 @@ async def _call(method, url, path, headers=None, timeout=10,
     # 这条链路会间歇性地把 TLS 握手中的连接 RST 掉（同一分钟里时通时断，一次窗口能持续几十秒），
     # 所以 GET 多给两次机会、退避拉到秒级以上：死磕 3 次且间隔 1~2 秒，正好整段落在窗口里。
     attempts = (5 if method in ('GET', 'HEAD') else 2) if retry else 1
-    backoff = (0.8, 1.8, 4.0, 8.0)
     for attempt in range(1, attempts + 1):
         t0 = time.time()
         try:
@@ -218,9 +221,9 @@ async def _call(method, url, path, headers=None, timeout=10,
             _log('%s %s 第 %d 次失败（%.1fs）%s，%.1fs 后重试：%s'
                  % (method, full, attempt, cost,
                     '（链接被重置，通常是出口对 TLS 握手的间歇干扰）' if _is_reset(e) else '重建连接',
-                    backoff[min(attempt - 1, len(backoff) - 1)], err_chain(e, 2)))
+                    _BACKOFF[min(attempt - 1, len(_BACKOFF) - 1)], err_chain(e, 2)))
             await _drop_client(headers)
-            await asyncio.sleep(backoff[min(attempt - 1, len(backoff) - 1)])
+            await asyncio.sleep(_BACKOFF[min(attempt - 1, len(_BACKOFF) - 1)])
     if quiet and r.status_code < 400:
         return r
     cost = '%.1fs' % (time.time() - t0)
@@ -366,6 +369,10 @@ def _esc(v):
     return str(v).replace('\\', '\\\\').replace('"', '\\"').replace('\r', ' ').replace('\n', ' ')
 
 
+# 模板里被当成字符串塞进来的数字：转成 JSON 数字再提交（编译一次，别在每层递归里重编）
+_NUM = re.compile(r'-?\d+(\.\d+)?')
+
+
 def build_workflow(tpl: str, vars_: dict) -> dict:
     s = tpl
     for k, v in vars_.items():
@@ -386,7 +393,7 @@ def _normalize(o):
         for k, v in o.items():
             # 模型文件名 / 提示词一律保持字符串，别被当成数字
             keep_str = k in ('text', 'filename_prefix', 'prefix') or k.endswith('_name')
-            if isinstance(v, str) and not keep_str and re.fullmatch(r'-?\d+(\.\d+)?', v):
+            if isinstance(v, str) and not keep_str and _NUM.fullmatch(v):
                 out[k] = float(v) if '.' in v else int(v)
             else:
                 out[k] = _normalize(v)
@@ -423,6 +430,7 @@ async def wait_for(url, prompt_id, on_stage=None, timeout=600, headers=None):
     # get_event_loop() 在 3.12+ 已弃用、3.14 之后更容易出警告，协程里统一用 get_running_loop()
     loop = asyncio.get_running_loop()
     t0 = loop.time()
+    next_queue = 0.0          # /queue 只用来报进度，隔几秒问一次就够，不必跟着 /history 每秒打
     while True:
         if loop.time() - t0 > timeout:
             raise ComfyError('等待出图超时')
@@ -445,7 +453,8 @@ async def wait_for(url, prompt_id, on_stage=None, timeout=600, headers=None):
                 return imgs
             if (entry.get('status') or {}).get('completed'):
                 raise ComfyError('任务完成但没有产出图片')
-        if on_stage:
+        if on_stage and loop.time() >= next_queue:
+            next_queue = loop.time() + 3.0
             running, pending = await queue_state(url, headers)
             if prompt_id in running:
                 on_stage('生成中')

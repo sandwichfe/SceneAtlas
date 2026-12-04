@@ -31,13 +31,15 @@ def _norm(text):
 
 
 def _longest(norm, start_from, query):
+    # 只在 [start_from, len) 里找：把窗口交给 find_longest_match，
+    # 不再先切片（长章节里每查一次都要复制一遍整段正文）
     if start_from >= len(norm) or not query:
         return None
-    sm = difflib.SequenceMatcher(None, norm[start_from:], query, autojunk=False)
-    m = sm.find_longest_match(0, len(norm) - start_from, 0, len(query))
+    sm = difflib.SequenceMatcher(None, norm, query, autojunk=False)
+    m = sm.find_longest_match(start_from, len(norm), 0, len(query))
     if m.size <= 0:
         return None
-    return start_from + m.a, m.size
+    return m.a, m.size
 
 
 def _find(norm, idx, query, norm_from, min_ratio):
