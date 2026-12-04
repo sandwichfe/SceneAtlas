@@ -2819,6 +2819,7 @@ function openPromptLab() {
       <div class="mfield"><label>工作流 · 模板库里的名字</label><select id="plWf"></select></div>
     </div>
     <div class="note">尺寸和工作流只作用于这里的出图，不动「设置」里的全局值；选模板会连带用它的模型 / 步数 / CFG / 采样器。提示词原样送出，不拼风格词；出的图只留在本作品的「出图历史」，不进分镜、不进选段配图。Ctrl / ⌘ + Enter 也能出图。</div>
+    <div id="plLast" class="pl-last hidden"></div>
     </div>
 
     <div class="set-pane" data-pane="hist">
@@ -2836,6 +2837,7 @@ function openPromptLab() {
   const genBtn = m.querySelector('#plGen');
   const hist = m.querySelector('#plHistory');
   const histMore = m.querySelector('#plHistMore');
+  const lastBox = m.querySelector('#plLast');
   let histImgs = [];        // 出图历史：最新出的在前
   let shown = CUSTOM_PAGE;
 
@@ -2869,17 +2871,58 @@ function openPromptLab() {
   }
   [wfSel, wIn, hIn].forEach(el => el.addEventListener('change', rememberOpts));
 
-  // 分页切换：只切显示，两页的元素一直都在；出完图直接跳到历史页看结果
+  // 分页切换：只切显示，两页的元素一直都在
   const plTabs = m.querySelector('#plTabs');
   function switchTab(name) {
     plTabs.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
     m.querySelectorAll('.set-pane').forEach(p => p.classList.toggle('on', p.dataset.pane === name));
+    // 历史页藏起来时量不到行高，切回来再补一次「展开」按钮
+    if (name === 'hist') markPromptOverflow();
   }
   plTabs.querySelectorAll('button').forEach(b => {
     b.onclick = () => switchTab(b.dataset.tab);
   });
 
-  // 历史一行一张：缩图 + 出图词（原样留着，可复制）+ 时间；只铺前 shown 张，多的点「加载更多」
+  // 本次出图：结果直接铺在下面，不用再去历史里翻；点击看大图
+  let lastId = '';
+  function paintLast(im) {
+    lastId = im ? im.id : '';
+    if (!im) {
+      lastBox.classList.add('hidden');
+      lastBox.innerHTML = '';
+      return;
+    }
+    lastBox.classList.remove('hidden');
+    lastBox.innerHTML = `
+      <div class="pl-last-head"><span>本次出图</span>
+        <span class="pl-hist-meta">${fmtWhen(im.createdAt)}${im.seed ? ` · seed ${im.seed}` : ''}</span></div>
+      <img class="pl-last-img" src="${im.url}" alt="本次出图" title="点击看大图">
+      <div class="pl-last-acts">
+        <button class="mini-btn" data-last="again">再来一张</button>
+        <button class="mini-btn" data-last="copy">复制出图词</button>
+        <button class="mini-btn" data-last="hist">到出图历史</button>
+      </div>`;
+    lastBox.querySelector('.pl-last-img').onclick = () => previewImage(im.url, im.prompt || '自定义出图');
+    lastBox.querySelectorAll('[data-last]').forEach(b => {
+      b.onclick = () => {
+        const act = b.dataset.last;
+        if (act === 'copy') copyText(im.prompt);
+        else if (act === 'again') genBtn.click();
+        else if (act === 'hist') switchTab('hist');
+      };
+    });
+  }
+
+  // 出图词默认铺三行，超出才给「展开」；历史页藏起来时量不到高度，切到该页会再补一次
+  function markPromptOverflow() {
+    hist.querySelectorAll('.pl-hist-prompt').forEach(p => {
+      const more = p.parentElement.querySelector('[data-more]');
+      if (!more || p.classList.contains('open')) return;
+      more.classList.toggle('hidden', p.scrollHeight - p.clientHeight < 2);
+    });
+  }
+
+  // 历史一行一张：缩图 + 出图词（原样留着，可选中复制）+ 时间；只铺前 shown 张，多的点「加载更多」
   function paintHistory() {
     m.querySelector('#plHistCount').textContent = histImgs.length ? `共 ${histImgs.length} 张` : '';
     histMore.classList.toggle('hidden', histImgs.length <= shown);
@@ -2889,23 +2932,30 @@ function openPromptLab() {
     }
     hist.innerHTML = `<div class="pl-hist-list">${histImgs.slice(0, shown).map(im => `
       <div class="pl-hist-row" data-iid="${im.id}">
-        <img class="pl-hist-thumb" src="${im.thumbUrl}" loading="lazy" alt="">
+        <img class="pl-hist-thumb" src="${im.thumbUrl}" loading="lazy" alt="" title="点击看大图">
         <div class="pl-hist-body">
-          <p class="pl-hist-prompt" title="${esc(im.prompt || '')}">${esc(im.prompt || '（这张图没有记录出图词）')}</p>
-          <div class="pl-hist-meta">${fmtWhen(im.createdAt)}${im.seed ? ` · seed ${im.seed}` : ''}</div>
+          <p class="pl-hist-prompt">${esc(im.prompt || '（这张图没有记录出图词）')}</p>
+          <div class="pl-hist-meta">${fmtWhen(im.createdAt)}${im.seed ? ` · seed ${im.seed}` : ''}<button class="mini-btn pl-hist-more hidden" data-more>展开</button></div>
         </div>
         <div class="pl-hist-acts">
           <button class="mini-btn" data-copy="${im.id}" title="复制出图词">复制</button>
           <button class="mini-btn pl-hist-del" data-del="${im.id}" title="删除这张">✕</button>
         </div>
       </div>`).join('')}</div>`;
-    hist.querySelectorAll('.pl-hist-row').forEach(item => {
-      item.onclick = e => {
-        if (e.target.closest('[data-del],[data-copy]')) return;   // 行尾按钮自己处理，别顺手打开大图
-        const im = histImgs.find(x => x.id === item.dataset.iid);
+    // 缩略图点开大图；出图词那栏留给人选中复制，点它不跳预览
+    hist.querySelectorAll('.pl-hist-row').forEach(row => {
+      row.querySelector('.pl-hist-thumb').onclick = () => {
+        const im = histImgs.find(x => x.id === row.dataset.iid);
         if (im) previewImage(im.url, im.prompt || '自定义出图');
       };
     });
+    hist.querySelectorAll('[data-more]').forEach(btn => {
+      btn.onclick = () => {
+        const p = btn.closest('.pl-hist-body').querySelector('.pl-hist-prompt');
+        btn.textContent = p.classList.toggle('open') ? '收起' : '展开';
+      };
+    });
+    markPromptOverflow();
     hist.querySelectorAll('[data-copy]').forEach(btn => {
       btn.onclick = e => {
         e.stopPropagation();
@@ -2920,6 +2970,7 @@ function openPromptLab() {
         try {
           await Store.del('images', btn.dataset.del);
           await loadHistory();
+          if (btn.dataset.del === lastId) paintLast(null);   // 删的正好是下面那张，结果卡也跟着收掉
           toast('已删除', 'ok');
         } catch (err) { toast(err.message, 'err'); }
       };
@@ -2938,7 +2989,8 @@ function openPromptLab() {
 
   histMore.onclick = () => { shown += CUSTOM_PAGE; paintHistory(); };
 
-  // 出一张自定义图：opts 是这次的尺寸 / 工作流，后端会按它盖掉设置里的值；出完刷一遍历史
+  // 出一张自定义图：opts 是这次的尺寸 / 工作流，后端会按它盖掉设置里的值；
+  // 出完把结果显示在下面，历史照旧存一份
   async function genImage(prompt, btn, opts) {
     const old = btn.textContent;
     btn.disabled = true;
@@ -2947,15 +2999,17 @@ function openPromptLab() {
       const job = await API.customGenerate({ prompt, seed: null, opts });
       // 出图过程同样贴到右下角日志面板
       const log = watchExtractLog(job.id, '出图 · 自定义');
+      let done;
       try {
-        await API.waitJob(job.id, j => { btn.textContent = j.stage || '出图中…'; });
+        done = await API.waitJob(job.id, j => { btn.textContent = j.stage || '出图中…'; });
       } finally {
         await log.stop();
       }
       shown = Math.max(shown, CUSTOM_PAGE);   // 新图在历史第一条，保证它被铺出来
       await loadHistory();
-      switchTab('hist');   // 出完直接翻到历史页，刚出的这张就在最上面
-      m.querySelector('.pl-hist-head').scrollIntoView({ block: 'nearest' });
+      const fresh = histImgs.find(x => x.id === (done && done.imageId)) || histImgs[0];
+      paintLast(fresh);
+      lastBox.scrollIntoView({ block: 'nearest' });
       toast('已生成，存入出图历史', 'ok');
     } catch (e) {
       toast(e.message, 'err');
