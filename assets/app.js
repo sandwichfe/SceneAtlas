@@ -609,33 +609,56 @@ function worldWords(zh) {
   return String(v || '').trim();
 }
 
+/* 最终提示词：按字段分行写，别把风格、地点、人物、画面混成一句逗号串。
+   带标签能让模型分清哪句是场景、哪句是外观，属性不容易互相串味；
+   地点/时段/情绪这些字段以前根本没进提示词，这里补上。
+   镜头没有单独一行：景别本来就写在出图串结尾，避免重复和「改了镜头却不生效」的矛盾。 */
 function composePrompt(scene) {
   if (!scene) return '';
   if (scene.promptOverride && scene.promptOverride.trim()) return scene.promptOverride.trim();
   const zh = isZh();
-  const trimTail = t => t.trim().replace(/[,，\s]+$/, '');
-  const parts = [];
-  const style = zh ? (APP.settings.styleZh || APP.settings.style) : APP.settings.style;
-  if (style) parts.push(trimTail(style));
-  // 作品类型放在风格词之后、角色卡之前：服装细节由角色卡最后压住
-  const world = worldWords(zh);
-  if (world) parts.push(trimTail(world));
-  resolveChars(scene.characters).forEach(c => {
-    const t = charPrompt(c);
-    if (t) parts.push(trimTail(t));
-  });
-  const own = scenePrompt(scene);
-  if (own) parts.push(trimTail(own));
-  else {
-    // 兜底：手上有的画面信息全拼上，别只剩一句概括
+  const trimTail = t => String(t || '').trim().replace(/[,，\s]+$/, '');
+
+  const style = trimTail(zh ? (APP.settings.styleZh || APP.settings.style) : APP.settings.style);
+  const era = trimTail(worldWords(zh));
+  // 人物带上名字：角色卡出图串只写外观，光拼串看不出是谁，多角色时容易串人
+  const chars = (scene.characters || []).map(n => {
+    const c = resolveChars([n])[0];
+    const t = c ? trimTail(charPrompt(c)) : '';
+    return t ? `${n}（${t}）` : n;
+  }).filter(Boolean).join(zh ? '；' : '; ');
+
+  let pic = trimTail(scenePrompt(scene));
+  if (!pic) {
+    // 兜底：出图串缺失时，把动作 / 道具 / 镜头拼成一句，别只剩空行
     const objs = (scene.keyObjects || []).filter(Boolean);
-    if (scene.action) parts.push(trimTail(scene.action));
-    if (objs.length) parts.push((zh ? '道具：' : 'props: ') + objs.join(zh ? '、' : ', '));
-    if (scene.shot) parts.push(trimTail(scene.shot));
-    if (scene.place) parts.push((zh ? '地点：' : 'location: ') + scene.place);
-    if (scene.time) parts.push((zh ? '时间：' : 'time: ') + scene.time);
+    pic = [
+      trimTail(scene.action),
+      objs.length ? (zh ? '道具：' : 'props: ') + objs.join(zh ? '、' : ', ') : '',
+      trimTail(scene.shot),
+    ].filter(Boolean).join(zh ? '，' : ', ');
   }
-  return parts.filter(Boolean).join(zh ? '，' : ', ');
+
+  const rows = zh ? [
+    ['整体风格', style],
+    ['作品类型', era],
+    ['地点', trimTail(scene.place)],
+    ['时段 / 环境', trimTail(scene.time)],
+    ['情绪', trimTail(scene.mood)],
+    ['人物', chars],
+    ['画面', pic],
+  ] : [
+    ['Style', style],
+    ['Genre', era],
+    ['Location', trimTail(scene.place)],
+    ['Time / Setting', trimTail(scene.time)],
+    ['Mood', trimTail(scene.mood)],
+    ['Characters', chars],
+    ['Scene', pic],
+  ];
+  return rows.filter(([, v]) => v)
+    .map(([k, v]) => `${k}${zh ? '：' : ': '}${v}`)
+    .join('\n');
 }
 
 /* 语言开关现在在「设置 → 提示词 / 风格词」页里，弹窗没开时这里只是空跑 */
@@ -705,7 +728,7 @@ function renderInspector() {
   $('#promptSource').textContent = (s.promptOverride && s.promptOverride.trim())
     ? '手动覆盖'
     : (scenePrompt(s)
-      ? (zh ? '中文 · 风格 + 角色卡 + 场景' : '英文 · 风格 + 角色卡 + 场景')
+      ? (zh ? '中文 · 结构化提示词' : '英文 · 结构化提示词')
       : (zh ? '缺少中文出图串 · 已用动作/道具/镜头兜底，点「补出图串」'
         : '缺少英文出图串 · 已用动作/道具/镜头兜底，点「补出图串」'));
 
