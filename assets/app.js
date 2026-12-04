@@ -2759,7 +2759,7 @@ async function openSnipDetail(sp) {
   });
 }
 
-/* ============ 自定义出图（粘正文生成提示词，挑一条直接出图并存历史） ============ */
+/* ============ 自定义出图（单纯的出图客户端：一条提示词直接出图，只留历史） ============ */
 function withStyle(prompt) {
   const zh = isZh();
   const style = (zh ? (APP.settings.styleZh || APP.settings.style) : APP.settings.style) || '';
@@ -2796,26 +2796,16 @@ const CUSTOM_PAGE = 24;   // 历史一次铺多少张，攒多了也不至于一
 function openPromptLab() {
   const m = openModal('自定义出图', `
     <div class="set-tabs" id="plTabs">
-      <button data-tab="make" class="on">自定义出图</button>
+      <button data-tab="make" class="on">出图</button>
       <button data-tab="hist">出图历史</button>
     </div>
 
     <div class="set-pane on" data-pane="make">
-    <div class="note">粘一段小说正文，先让模型拆镜头并写出中英出图串；挑一条、改完直接出图。这里出的图<b>单独保存</b>到本作品的「出图历史」，不进分镜，也不进选段配图。提示词会自动拼上「设置」里的风格词。</div>
-    <div class="mfield"><label>小说原文</label>
-      <textarea id="plText" rows="6" spellcheck="false" placeholder="粘一段 500-3000 字的正文，太短模型切不出镜头"></textarea></div>
-    <div class="mrow">
-      <div class="mfield" style="flex:0 0 120px;"><label>镜头数</label>
-        <input id="plLimit" type="number" min="1" max="8" value="4"></div>
-      <div class="mfield" style="flex:0 0 auto;"><label>&nbsp;</label>
-        <button id="plFill" class="btn sm ghost" style="white-space:nowrap;">用当前章节原文</button></div>
+    <div class="pl-direct">
+      <textarea id="plPrompt" rows="7" spellcheck="false" placeholder="例：cinematic still, a lone woman on a rainy rooftop at night, neon reflections, 35mm"></textarea>
+      <button id="plGen" class="btn primary">出图</button>
     </div>
-    <div class="mfield"><label>直接写出图提示词<span class="lab-hint">不走模型，原样送出，不拼风格词</span></label>
-      <div class="pl-direct">
-        <textarea id="plDirect" rows="3" spellcheck="false" placeholder="例：cinematic still, a lone woman on a rainy rooftop at night, neon reflections, 35mm"></textarea>
-        <button id="plDirectGen" class="btn sm">出图</button>
-      </div></div>
-    <div id="plResult"></div>
+    <div class="note">原样送出，不拼「设置」里的风格词；出的图只留在本作品的「出图历史」，不进分镜、不进选段配图。Ctrl / ⌘ + Enter 也能出图。</div>
     </div>
 
     <div class="set-pane" data-pane="hist">
@@ -2827,11 +2817,10 @@ function openPromptLab() {
     </div>
   `, [
     { text: '关闭', act: closeModal },
-    { text: '生成提示词', primary: true, act: () => run() },
-  ], 'wide');
+  ]);
 
-  const ta = m.querySelector('#plText');
-  const res = m.querySelector('#plResult');
+  const promptBox = m.querySelector('#plPrompt');
+  const genBtn = m.querySelector('#plGen');
   const hist = m.querySelector('#plHistory');
   const histMore = m.querySelector('#plHistMore');
   let histImgs = [];        // 出图历史：最新出的在前
@@ -2933,99 +2922,19 @@ function openPromptLab() {
     }
   }
 
-  // 用卡片里（可改过）的提示词出图：按当前语言取，没写就退回另一种，并拼上风格词
-  function generateFromCard(btn) {
-    const card = btn.closest('.lab-card');
-    const zh = card.querySelector('[data-k="promptZh"]').value.trim();
-    const en = card.querySelector('[data-k="promptEn"]').value.trim();
-    const use = isZh() ? (zh || en) : (en || zh);
-    if (!use) { toast('这条提示词是空的，先写一条', 'err'); return; }
-    genImage(withStyle(use), btn);
-  }
-
-  // 直接写的提示词：原样送出，方便完全自己控词
-  m.querySelector('#plDirectGen').onclick = () => {
-    const p = m.querySelector('#plDirect').value.trim();
-    if (!p) { toast('先写一条提示词', 'err'); return; }
-    genImage(p, m.querySelector('#plDirectGen'));
+  // 框里写什么就送什么：不拼风格词、不过模型
+  genBtn.onclick = () => {
+    const p = promptBox.value.trim();
+    if (!p) { toast('先写一条提示词', 'err'); promptBox.focus(); return; }
+    genImage(p, genBtn);
   };
-
-  m.querySelector('#plFill').onclick = async () => {
-    const ch = APP.curChapter;
-    if (!ch) { toast('先选一章，或者直接粘贴正文', 'err'); return; }
-    try {
-      const text = await loadChapterContent(ch);   // 正文是懒加载的，这里现取一次
-      if (!text) { toast('这一章没有取到原文', 'err'); return; }
-      ta.value = text.slice(0, 3000);
-      toast(`已填入「${ch.title}」的原文`, 'ok');
-    } catch (e) {
-      toast(e.message, 'err');
-    }
+  // Ctrl / ⌘ + Enter 直接出图，回车仍然正常换行
+  promptBox.onkeydown = e => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); genBtn.click(); }
   };
-
-  async function run() {
-    const text = ta.value.trim();
-    if (!text) { toast('先粘一段正文', 'err'); return; }
-    if (!APP.settings.llm.hasKey) { toast('还没配置 AI 接口，先去设置', 'err'); openSettings(); return; }
-    switchTab('make');   // 结果在「自定义出图」页，别让人在历史页干等
-    const btn = m.querySelector('.modal-foot .btn.primary');
-    const old = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = '生成中…';
-    res.innerHTML = '<div class="note">调用中，右下角可以看到这次请求的过程 …</div>';
-    const log = watchExtractLog('__lab__', '生成提示词 · 调用过程');
-    try {
-      const out = await API.previewPrompts(text, +m.querySelector('#plLimit').value || 4);
-      renderPromptLab(res, out.items || [], generateFromCard);
-      toast(`生成 ${out.items.length} 个镜头`, 'ok');
-    } catch (e) {
-      res.innerHTML = `<div class="note err">${esc(e.message)}</div>`;
-      toast(e.message, 'err');
-    } finally {
-      await log.stop();
-      btn.disabled = false;
-      btn.textContent = old;
-    }
-  }
 
   loadHistory();   // 打开弹窗就把历史铺出来，不用先出图才看得到
-}
-
-function renderPromptLab(host, items, onGenerate) {
-  if (!items.length) { host.innerHTML = '<div class="note">模型没有返回可用镜头，换个模型再试</div>'; return; }
-  const genLabel = `出图 · ${isZh() ? '中文' : 'EN'}串`;   // 跟「最终提示词」的语言一致
-  host.innerHTML = items.map((it, i) => {
-    const tags = [it.place, it.time, it.shot, ...(it.keyObjects || [])]
-      .filter(Boolean).map(t => `<span class="tag">${esc(t)}</span>`).join('');
-    const chars = (it.characters || []).join(' · ');
-    return `
-      <article class="lab-card">
-        <h4><span class="no">${String(i + 1).padStart(2, '0')}</span>${esc(it.title)}
-          ${chars ? `<span class="lab-chars">${esc(chars)}</span>` : ''}</h4>
-        <p class="lab-action">${esc(it.action)}</p>
-        <div class="sc-tags">${tags}</div>
-        <div class="lab-line">
-          <span class="lab-tag">中文</span>
-          <textarea class="lab-edit" data-k="promptZh" rows="3" spellcheck="false">${esc(it.promptZh || '')}</textarea>
-          <button class="mini-btn" data-copy="promptZh">复制</button>
-        </div>
-        <div class="lab-line">
-          <span class="lab-tag">EN</span>
-          <textarea class="lab-edit" data-k="promptEn" rows="3" spellcheck="false">${esc(it.promptEn || '')}</textarea>
-          <button class="mini-btn" data-copy="promptEn">复制</button>
-        </div>
-        <div class="lab-foot"><button class="btn sm" data-gen>${genLabel}</button></div>
-      </article>`;
-  }).join('');
-  // 复制和出图都读文本框里的当前值：用户改过的才是要用的
-  host.querySelectorAll('[data-copy]').forEach(b => {
-    b.onclick = () => {
-      const box = b.closest('.lab-card').querySelector(`[data-k="${b.dataset.copy}"]`);
-      if (!box.value.trim()) { toast('这条是空的，先把提示词写上', 'err'); return; }
-      copyText(withStyle(box.value));
-    };
-  });
-  host.querySelectorAll('[data-gen]').forEach(b => { b.onclick = () => onGenerate(b); });
+  promptBox.focus();
 }
 
 /* ============ 设置 ============ */

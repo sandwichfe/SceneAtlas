@@ -804,45 +804,12 @@ mark.hl.on::before { color: #fff; }
 .note.err { border-left-color: var(--danger); color: #7d2b25; background: #fdf3f2; }
 /* 设置页里「选了 A 但没配全、会被自动改成 B」这类提醒 */
 .note.warn { border-left-color: var(--warn); color: #7a5412; background: #fdf8ee; }
-#plResult { display: flex; flex-direction: column; gap: 10px; }
-.lab-card {
-  border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2);
-  padding: 11px 13px; display: flex; flex-direction: column; gap: 7px;
-}
-.lab-card h4 {
-  margin: 0; font-size: 13px; font-weight: 600; color: var(--ink);
-  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
-}
-.lab-card h4 .no { font-family: var(--mono); font-size: 11px; color: var(--accent); }
-.lab-chars { font-size: 11px; font-weight: 400; color: var(--muted); }
-.lab-action { margin: 0; font-size: 12px; line-height: 1.7; color: var(--ink-2); white-space: pre-wrap; }
-.lab-line { display: flex; gap: 8px; align-items: flex-start; }
-.lab-tag {
-  flex: 0 0 34px; margin-top: 2px; padding: 1px 0; text-align: center;
-  font-family: var(--mono); font-size: 10px; color: var(--accent);
-  background: var(--accent-soft); border-radius: 3px;
-}
-.lab-text {
-  flex: 1; min-width: 0; font-family: var(--mono); font-size: 11px;
-  line-height: 1.7; color: var(--ink-2); word-break: break-word;
-}
-.lab-line .mini-btn { flex: 0 0 auto; }
-.lab-card .tag { background: var(--panel); }
-/* 自定义出图：卡片里的出图串可直接改，底部是这一条的出图按钮 */
-.lab-edit {
-  flex: 1; min-width: 0; resize: vertical;
-  border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px;
-  background: var(--panel); font-family: var(--mono); font-size: 11px;
-  line-height: 1.7; color: var(--ink-2);
-}
-.lab-edit:focus { outline: none; border-color: var(--line-2); }
-.lab-foot { display: flex; justify-content: flex-end; }
-/* 直接写的提示词：文本框 + 右侧出图按钮，按钮不跟着拉伸 */
+/* 自定义出图：一个大提示词框 + 右侧出图按钮，按钮不跟着拉伸 */
 .pl-direct { display: flex; gap: 8px; align-items: flex-end; }
 .pl-direct textarea {
   flex: 1; min-width: 0; resize: vertical;
-  border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px;
-  background: var(--panel-2); font-family: var(--mono); font-size: 11.5px; line-height: 1.55;
+  border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
+  background: var(--panel-2); font-family: var(--mono); font-size: 12.5px; line-height: 1.6;
 }
 .pl-direct textarea:focus { outline: none; border-color: var(--line-2); background: var(--panel); }
 .pl-direct .btn { flex: 0 0 auto; }
