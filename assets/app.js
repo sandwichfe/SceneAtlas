@@ -2795,6 +2795,12 @@ const CUSTOM_PAGE = 24;   // 历史一次铺多少张，攒多了也不至于一
 
 function openPromptLab() {
   const m = openModal('自定义出图', `
+    <div class="set-tabs" id="plTabs">
+      <button data-tab="make" class="on">自定义出图</button>
+      <button data-tab="hist">出图历史</button>
+    </div>
+
+    <div class="set-pane on" data-pane="make">
     <div class="note">粘一段小说正文，先让模型拆镜头并写出中英出图串；挑一条、改完直接出图。这里出的图<b>单独保存</b>到本作品的「出图历史」，不进分镜，也不进选段配图。提示词会自动拼上「设置」里的风格词。</div>
     <div class="mfield"><label>小说原文</label>
       <textarea id="plText" rows="6" spellcheck="false" placeholder="粘一段 500-3000 字的正文，太短模型切不出镜头"></textarea></div>
@@ -2810,12 +2816,15 @@ function openPromptLab() {
         <button id="plDirectGen" class="btn sm">出图</button>
       </div></div>
     <div id="plResult"></div>
-    <div class="pl-hist-head">
-      <span>出图历史</span>
-      <span id="plHistCount" class="pl-hist-count"></span>
-      <button id="plHistMore" class="mini-btn hidden">加载更多</button>
     </div>
-    <div id="plHistory" class="pl-hist"><div class="note">读取中…</div></div>
+
+    <div class="set-pane" data-pane="hist">
+      <div class="pl-hist-head">
+        <span id="plHistCount" class="pl-hist-count"></span>
+        <button id="plHistMore" class="mini-btn hidden">加载更多</button>
+      </div>
+      <div id="plHistory" class="pl-hist"><div class="note">读取中…</div></div>
+    </div>
   `, [
     { text: '关闭', act: closeModal },
     { text: '生成提示词', primary: true, act: () => run() },
@@ -2828,25 +2837,48 @@ function openPromptLab() {
   let histImgs = [];        // 出图历史：最新出的在前
   let shown = CUSTOM_PAGE;
 
-  // 历史缩略图：点图看大图，右上角删；只铺前 shown 张，多的点「加载更多」
+  // 分页切换：只切显示，两页的元素一直都在；出完图直接跳到历史页看结果
+  const plTabs = m.querySelector('#plTabs');
+  function switchTab(name) {
+    plTabs.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+    m.querySelectorAll('.set-pane').forEach(p => p.classList.toggle('on', p.dataset.pane === name));
+  }
+  plTabs.querySelectorAll('button').forEach(b => {
+    b.onclick = () => switchTab(b.dataset.tab);
+  });
+
+  // 历史一行一张：缩图 + 出图词（原样留着，可复制）+ 时间；只铺前 shown 张，多的点「加载更多」
   function paintHistory() {
     m.querySelector('#plHistCount').textContent = histImgs.length ? `共 ${histImgs.length} 张` : '';
     histMore.classList.toggle('hidden', histImgs.length <= shown);
     if (!histImgs.length) {
-      hist.innerHTML = '<div class="note">还没有自定义出图。上面挑一条提示词点「出图」，就会留在历史里。</div>';
+      hist.innerHTML = '<div class="note">还没有出图记录。到「自定义出图」页挑一条提示词出图，就会留在这里。</div>';
       return;
     }
-    hist.innerHTML = `<div class="pl-hist-grid">${histImgs.slice(0, shown).map(im => `
-      <div class="pl-hist-item" data-iid="${im.id}" title="${esc(im.prompt || '')}">
-        <img src="${im.thumbUrl}" loading="lazy" alt="">
-        <span class="pl-hist-when">${fmtWhen(im.createdAt)}</span>
-        <button class="mini-btn pl-hist-del" data-del="${im.id}" title="删除这张">✕</button>
+    hist.innerHTML = `<div class="pl-hist-list">${histImgs.slice(0, shown).map(im => `
+      <div class="pl-hist-row" data-iid="${im.id}">
+        <img class="pl-hist-thumb" src="${im.thumbUrl}" loading="lazy" alt="">
+        <div class="pl-hist-body">
+          <p class="pl-hist-prompt" title="${esc(im.prompt || '')}">${esc(im.prompt || '（这张图没有记录出图词）')}</p>
+          <div class="pl-hist-meta">${fmtWhen(im.createdAt)}${im.seed ? ` · seed ${im.seed}` : ''}</div>
+        </div>
+        <div class="pl-hist-acts">
+          <button class="mini-btn" data-copy="${im.id}" title="复制出图词">复制</button>
+          <button class="mini-btn pl-hist-del" data-del="${im.id}" title="删除这张">✕</button>
+        </div>
       </div>`).join('')}</div>`;
-    hist.querySelectorAll('.pl-hist-item').forEach(item => {
+    hist.querySelectorAll('.pl-hist-row').forEach(item => {
       item.onclick = e => {
-        if (e.target.closest('[data-del]')) return;   // 删除按钮自己处理，别顺手打开大图
+        if (e.target.closest('[data-del],[data-copy]')) return;   // 行尾按钮自己处理，别顺手打开大图
         const im = histImgs.find(x => x.id === item.dataset.iid);
         if (im) previewImage(im.url, im.prompt || '自定义出图');
+      };
+    });
+    hist.querySelectorAll('[data-copy]').forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        const im = histImgs.find(x => x.id === btn.dataset.copy);
+        if (im) copyText(im.prompt);
       };
     });
     hist.querySelectorAll('[data-del]').forEach(btn => {
@@ -2890,6 +2922,7 @@ function openPromptLab() {
       }
       shown = Math.max(shown, CUSTOM_PAGE);   // 新图在历史第一条，保证它被铺出来
       await loadHistory();
+      switchTab('hist');   // 出完直接翻到历史页，刚出的这张就在最上面
       m.querySelector('.pl-hist-head').scrollIntoView({ block: 'nearest' });
       toast('已生成，存入出图历史', 'ok');
     } catch (e) {
@@ -2934,6 +2967,7 @@ function openPromptLab() {
     const text = ta.value.trim();
     if (!text) { toast('先粘一段正文', 'err'); return; }
     if (!APP.settings.llm.hasKey) { toast('还没配置 AI 接口，先去设置', 'err'); openSettings(); return; }
+    switchTab('make');   // 结果在「自定义出图」页，别让人在历史页干等
     const btn = m.querySelector('.modal-foot .btn.primary');
     const old = btn.textContent;
     btn.disabled = true;
