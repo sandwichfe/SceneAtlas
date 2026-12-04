@@ -2024,7 +2024,7 @@ function openCharCandidate(name, count, m, max) {
     selectable: false,
     loadPage: offset => API.charOccPreview(name, offset, OCC_PAGE_SIZE),
     note: st => st.count
-      ? `全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。确认没问题就加入角色库，外观之后在列表里挑原文补。点章节名可以跳过去看上下文。`
+      ? `全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。确认没问题就加入角色库，外观之后在列表里挑原文补。点任意一条可以跳过去看上下文。`
       : '正文里没直接搜到这个称呼，可能是别名或叙述里换过叫法，可以加进库再手动补别名。',
     buttons: (picked, getData) => [
       { text: '取消', act: closeModal },
@@ -2083,6 +2083,7 @@ function openOccModal(cfg) {
   const listEl = box.querySelector('[data-list]');
   const pagerEl = box.querySelector('[data-pager]');
   const keyOf = h => h.chapterId + ':' + h.start;
+  let loading = false;   // 翻页请求还在路上：挡住连点，也让列表先保持原样
 
   function paintList() {
     if (!items.length) {
@@ -2091,21 +2092,21 @@ function openOccModal(cfg) {
     }
     const tag = cfg.selectable ? 'label' : 'div';
     listEl.innerHTML = items.map((h, i) => `
-      <${tag} class="occ-item${cfg.selectable ? '' : ' static'}">
+      <${tag} class="occ-item${cfg.selectable ? '' : ' static'}"${cfg.selectable ? '' : ` data-jump="${i}"`}>
         ${cfg.selectable ? `<input type="checkbox" value="${i}" ${picked.has(keyOf(h)) ? 'checked' : ''}>` : ''}
         <div class="occ-body">
           <div class="occ-ch"><button type="button" class="occ-ch-btn" data-jump="${i}" title="跳到这一章的原文">${esc(h.title)}</button>${h.name !== cfg.name ? ' · 以「' + esc(h.name) + '」出现' : ''}</div>
           <div class="occ-txt">${esc(h.snippet)}</div>
         </div>
       </${tag}>`).join('');
-    // 点章节名：收起弹窗，跳到那一章原文并把这处称呼标亮
-    listEl.querySelectorAll('[data-jump]').forEach(btn => {
-      btn.onclick = e => {
+    // 点章节名（或只读列表的整行）：收起弹窗，跳到那一章原文并把这处称呼标亮
+    listEl.querySelectorAll('[data-jump]').forEach(node => {
+      node.onclick = e => {
         e.preventDefault();   // 别让 label 顺手把勾选切了
         e.stopPropagation();
-        const h = items[+btn.dataset.jump];
+        const h = items[+node.dataset.jump];
         if (!h) return;
-        closeModal();
+        closeAllModals();     // 角色库那层也一起收掉，免得挡住原文
         gotoOccurrence(h);
       };
     });
@@ -2153,14 +2154,25 @@ function openOccModal(cfg) {
   }
 
   async function load(offset) {
-    listEl.innerHTML = '<div class="note">正在检索原文…</div>';
-    pagerEl.innerHTML = '';
+    if (loading) return;   // 上一页还没回来，别连点叠请求
+    loading = true;
+    if (!items.length) {
+      // 首次进来才放检索提示；翻页保持上一页内容，直接换成新结果，列表不闪
+      listEl.innerHTML = '<div class="note">正在检索原文…</div>';
+      pagerEl.innerHTML = '';
+    } else {
+      listEl.classList.add('loading');
+    }
     try {
       last = await cfg.loadPage(Math.max(0, offset));
     } catch (e) {
+      loading = false;
+      listEl.classList.remove('loading');
       listEl.innerHTML = `<div class="note">${esc(e.message)}</div>`;
       return;
     }
+    loading = false;
+    listEl.classList.remove('loading');
     items = last.hits || [];
     noteEl.innerHTML = typeof cfg.note === 'function' ? cfg.note(last) : cfg.note;
     // 第一页默认勾第一次出场那段：正面描写通常最全
@@ -2169,6 +2181,7 @@ function openOccModal(cfg) {
     }
     paintList();
     paintPager();
+    listEl.scrollTop = 0;   // 换了一整页内容，滚动位置跟着回顶
   }
 
   load(0);
@@ -2185,7 +2198,7 @@ function openCharOccurrences(c) {
     selectable: true,
     cacheKey: c.id,     // 跳去看上下文再回来，勾选还在
     loadPage: offset => API.charOccPage(c.id, offset, OCC_PAGE_SIZE),
-    note: `全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。挑 1~3 段最能说明长相的原文（第一次出场通常最全），AI 只按选中的段落写外观。点章节名可以跳过去看上下文。`,
+    note: `全书共 <b>${st.count}</b> 次，涉及 ${st.chapters.length} 章。挑 1~3 段最能说明长相的原文（第一次出场通常最全），AI 只按选中的段落写外观。点章节名可以跳过去看上下文（弹窗会一起收掉，勾选留着）。`,
     buttons: picked => [
       { text: '取消', act: closeModal },
       { text: '让 AI 写外观', primary: true, act: () => {
@@ -3619,6 +3632,10 @@ function closeModal() {
   const m = modalStack.pop();
   if (m) m.remove();
   if (!modalStack.length) document.removeEventListener('keydown', escClose);
+}
+/* 一次收掉整摞弹窗：从角色库点进出场片段后跳原文，那层也别留着挡视线 */
+function closeAllModals() {
+  while (modalStack.length) closeModal();
 }
 
 /* ---- 手机端浮层：章节抽屉 / 顶栏「更多」菜单（桌面这俩按钮是隐藏的，调了也没副作用） ---- */

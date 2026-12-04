@@ -705,13 +705,15 @@ mark.hl.on::before { color: #fff; }
 
 /* ---------- 角色出场片段 / 参考图图库 ---------- */
 .occ-list { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow: auto; }
+/* 翻页请求在路上：旧内容留着但不响应点击，免得列表先塌一下再长回来 */
+.occ-list.loading { opacity: .5; pointer-events: none; }
 .occ-item {
   display: flex; gap: 8px; padding: 8px; cursor: pointer;
   border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2);
 }
 .occ-item:hover { border-color: var(--line-2); }
-/* 建卡前预览：只读，不给勾选 */
-.occ-item.static { cursor: default; }
+/* 建卡前预览：不给勾选，但整行都能点着跳原文 */
+.occ-item.static { cursor: pointer; }
 .occ-item.on { border-color: var(--accent, var(--line-2)); }
 .occ-item input { flex: 0 0 auto; margin-top: 3px; }
 .occ-body { min-width: 0; }
