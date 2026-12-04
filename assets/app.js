@@ -3217,46 +3217,57 @@ function openSettings() {
     </div>
 
     <div class="set-pane" data-pane="prompt">
-    <div class="sect-title">最终提示词语言</div>
-    <div class="note">场景和角色都存了中英两份出图串，这里决定「最终提示词」框拼哪一份、复制出去用哪种语言。点一下立即生效，只记在本机浏览器，不写进 settings.json。</div>
-    <div id="setLang" class="lang-switch" style="align-self:flex-start;" title="最终提示词用哪种语言">
-      <button data-lang="zh" class="${isZh() ? 'on' : ''}">中文</button><button data-lang="en" class="${isZh() ? '' : 'on'}">EN</button>
+    <div class="sect-title">画风 · 一换就整套风格词</div>
+    <div class="mrow">
+      <div class="mfield" style="max-width:220px;"><label>画风预设</label>
+        <select id="setStylePreset">
+          <option value="film" ${s.stylePreset === 'anime' ? '' : 'selected'}>电影写实</option>
+          <option value="anime" ${s.stylePreset === 'anime' ? 'selected' : ''}>动漫</option>
+        </select></div>
+      <div class="mfield"><label>最终提示词语言 · 点一下立即生效</label>
+        <div id="setLang" class="lang-switch" style="align-self:flex-start;" title="场景和角色都存了中英两套出图串，这里决定「最终提示词」框拼哪一份、复制出去用哪种语言。只记在本机浏览器，不写进 settings.json。">
+          <button data-lang="zh" class="${isZh() ? 'on' : ''}">中文</button><button data-lang="en" class="${isZh() ? '' : 'on'}">EN</button>
+        </div></div>
     </div>
+    <div class="mrow">
+      <div class="mfield"><label>英文风格词 · 拼在每条英文出图串最前面</label>
+        <textarea id="setStyle" rows="2">${esc(s.style)}</textarea></div>
+      <div class="mfield"><label>中文风格词 · 留空则沿用左边那份</label>
+        <textarea id="setStyleZh" rows="2">${esc(s.styleZh || '')}</textarea></div>
+    </div>
+    <div class="note">换画风会把上面两段词整份换掉，并连带「ComfyUI 出图」页的负向提示词（写实压卡通、动漫压照片质感）；两种画风各存一份，来回切不丢改动，选完点「保存」生效。<br>作品类型（古装 / 现代 / 民国…）是每本书自己的设定，不在这里：「作品库 → 当前作品 · 类型」点「分析正文」自动判断，也能手填。</div>
 
-    <div class="sect-title">抽取提示词</div>
-    <div class="note">以下都是发给模型的原话，可以直接改。占位符必须保留：人物抽取用 <code>{{body}}</code>；场景抽取用 <code>{{title}}</code> <code>{{part_note}}</code> <code>{{body}}</code> <code>{{names}}</code>（角色名单）；出图串补写用 <code>{{items}}</code>；提示词台用 <code>{{limit}}</code> <code>{{body}}</code>。JSON 示例照正常写法即可，不用双写花括号。和默认完全一样的段落不会存盘，改坏了点「恢复默认」。</div>
-    <div class="mfield"><label>人物抽取 · 系统提示</label>
-      <textarea id="setPCharSys" rows="4">${esc((s.llm.prompts || {}).charSys || '')}</textarea></div>
-    <div class="mfield"><label>人物抽取 · 用户提示</label>
-      <textarea id="setPCharUser" rows="12">${esc((s.llm.prompts || {}).charUser || '')}</textarea></div>
-    <div class="mfield"><label>场景抽取 · 系统提示</label>
-      <textarea id="setPSceneSys" rows="7">${esc((s.llm.prompts || {}).sceneSys || '')}</textarea></div>
-    <div class="mfield"><label>场景抽取 · 用户提示</label>
-      <textarea id="setPSceneUser" rows="20">${esc((s.llm.prompts || {}).sceneUser || '')}</textarea></div>
-    <div class="mfield"><label>出图串补写 · 系统提示</label>
-      <textarea id="setPFillSys" rows="5">${esc((s.llm.prompts || {}).fillSys || '')}</textarea></div>
-    <div class="mfield"><label>出图串补写 · 用户提示</label>
-      <textarea id="setPFillUser" rows="14">${esc((s.llm.prompts || {}).fillUser || '')}</textarea></div>
-    <div class="mfield"><label>提示词台 · 系统提示</label>
-      <textarea id="setPLabSys" rows="5">${esc((s.llm.prompts || {}).labSys || '')}</textarea></div>
-    <div class="mfield"><label>提示词台 · 用户提示</label>
-      <textarea id="setPLabUser" rows="14">${esc((s.llm.prompts || {}).labUser || '')}</textarea></div>
-    <button class="mini-btn" id="btnPromptReset" style="align-self:flex-start;">恢复默认提示词</button>
-
-    <div class="sect-title">画风</div>
-    <div class="note">换画风会把下面三段词一起换掉：英文风格词、中文风格词，以及「ComfyUI 出图」页的负向提示词（写实要压卡通，动漫要压照片质感）。上面的抽取提示词两套共用，不用改。每种画风各存一份，来回切不会丢改过的词；选完点「保存」生效。</div>
-    <div class="mfield" style="max-width:240px;"><label>画风预设</label>
-      <select id="setStylePreset">
-        <option value="film" ${s.stylePreset === 'anime' ? '' : 'selected'}>电影写实</option>
-        <option value="anime" ${s.stylePreset === 'anime' ? 'selected' : ''}>动漫</option>
-      </select></div>
-
-    <div class="sect-title">全局风格词</div>
-    <div class="mfield"><label>英文风格词 · 会拼在每条英文提示词最前面，一本书只改一次</label>
-      <textarea id="setStyle" rows="2">${esc(s.style)}</textarea></div>
-    <div class="mfield"><label>中文风格词 · 切到中文模式时用；留空则沿用上面那份英文风格词</label>
-      <textarea id="setStyleZh" rows="2">${esc(s.styleZh || '')}</textarea></div>
-    <div class="note">作品类型（古装 / 现代 / 民国…）是每本书自己的设定，不在这里：打开「作品库 → 当前作品 · 类型」，点「分析正文」自动判断，也可以直接手填。</div>
+    <div class="sect-title sect-row"><span>抽取提示词 · 发给模型的原话</span>
+      <button class="mini-btn" id="btnPromptReset">恢复默认</button></div>
+    <div class="note">占位符必须保留：人物 <code>{{body}}</code>；场景 <code>{{title}}</code> <code>{{part_note}}</code> <code>{{body}}</code> <code>{{names}}</code>（角色名单）；出图串补写 <code>{{items}}</code>；提示词台 <code>{{limit}}</code> <code>{{body}}</code>。JSON 示例照正常写法即可，不用双写花括号。和默认完全一样的段落不存盘。</div>
+    <details class="pgroup" data-group="char">
+      <summary>人物抽取</summary>
+      <div class="pgroup-body">
+        <div class="mfield"><label>系统提示</label><textarea id="setPCharSys" rows="4">${esc((s.llm.prompts || {}).charSys || '')}</textarea></div>
+        <div class="mfield"><label>用户提示</label><textarea id="setPCharUser" rows="10">${esc((s.llm.prompts || {}).charUser || '')}</textarea></div>
+      </div>
+    </details>
+    <details class="pgroup" data-group="scene">
+      <summary>场景抽取</summary>
+      <div class="pgroup-body">
+        <div class="mfield"><label>系统提示</label><textarea id="setPSceneSys" rows="5">${esc((s.llm.prompts || {}).sceneSys || '')}</textarea></div>
+        <div class="mfield"><label>用户提示</label><textarea id="setPSceneUser" rows="14">${esc((s.llm.prompts || {}).sceneUser || '')}</textarea></div>
+      </div>
+    </details>
+    <details class="pgroup" data-group="fill">
+      <summary>出图串补写</summary>
+      <div class="pgroup-body">
+        <div class="mfield"><label>系统提示</label><textarea id="setPFillSys" rows="4">${esc((s.llm.prompts || {}).fillSys || '')}</textarea></div>
+        <div class="mfield"><label>用户提示</label><textarea id="setPFillUser" rows="10">${esc((s.llm.prompts || {}).fillUser || '')}</textarea></div>
+      </div>
+    </details>
+    <details class="pgroup" data-group="lab">
+      <summary>提示词台</summary>
+      <div class="pgroup-body">
+        <div class="mfield"><label>系统提示</label><textarea id="setPLabSys" rows="4">${esc((s.llm.prompts || {}).labSys || '')}</textarea></div>
+        <div class="mfield"><label>用户提示</label><textarea id="setPLabUser" rows="10">${esc((s.llm.prompts || {}).labUser || '')}</textarea></div>
+      </div>
+    </details>
     </div>
 
     <div class="set-pane" data-pane="comfy">
@@ -3499,6 +3510,39 @@ function openSettings() {
   };
 
 
+  // 提示词折叠组：和内置默认比一比，改过的组在标题上挂「已改」，
+  // 免得改动收进折叠里看不见，改坏了也找不到是哪一组
+  const PROMPT_GROUPS = {
+    char: ['charSys', 'charUser'],
+    scene: ['sceneSys', 'sceneUser'],
+    fill: ['fillSys', 'fillUser'],
+    lab: ['labSys', 'labUser'],
+  };
+  let promptDefaults = null;
+  async function markPromptChanged() {
+    if (!promptDefaults) {
+      try { promptDefaults = (await API.promptDefaults()).prompts || {}; } catch (e) { return; }
+    }
+    Object.keys(PROMPT_GROUPS).forEach(g => {
+      const group = m.querySelector(`.pgroup[data-group="${g}"]`);
+      if (!group) return;
+      const changed = PROMPT_GROUPS[g].some(k => {
+        const el = m.querySelector(PROMPT_FIELDS[k]);
+        return el && el.value.trim() !== (promptDefaults[k] || '').trim();
+      });
+      const sum = group.querySelector('summary');
+      const old = sum.querySelector('.pgroup-tag');
+      if (old) old.remove();
+      group.classList.toggle('changed', changed);
+      if (changed) {
+        const tag = document.createElement('span');
+        tag.className = 'pgroup-tag';
+        tag.textContent = '已改';
+        sum.appendChild(tag);
+      }
+    });
+  }
+  markPromptChanged();
   // 提示词恢复默认：只回填输入框，仍需点「保存」才生效
   m.querySelector('#btnPromptReset').onclick = async () => {
     try {
@@ -3507,6 +3551,8 @@ function openSettings() {
       Object.keys(PROMPT_FIELDS).forEach(k => {
         m.querySelector(PROMPT_FIELDS[k]).value = p[k] || '';
       });
+      promptDefaults = p;
+      markPromptChanged();
       toast('已填回默认提示词，点「保存」生效', 'ok');
     } catch (err) {
       toast(err.message, 'err');

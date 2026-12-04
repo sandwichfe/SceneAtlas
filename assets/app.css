@@ -617,6 +617,36 @@ mark.hl.on::before { color: #fff; }
 .set-tabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 .set-pane { display: none; flex-direction: column; gap: 13px; }
 .set-pane.on { display: flex; }
+/* 标题行右侧挂一个小按钮（如「恢复默认」），省掉单独一行 */
+.sect-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sect-row > span { min-width: 0; }
+/* 设置里的提示词分组：默认收起，一行一组，点开才铺开 textarea */
+.pgroup {
+  border: 1px solid var(--line); border-radius: 7px;
+  background: var(--panel-2); overflow: hidden;
+}
+.pgroup > summary {
+  display: flex; align-items: center; gap: 7px;
+  padding: 7px 11px; font-size: 12px; color: var(--ink-2);
+  cursor: pointer; list-style: none; transition: .12s;
+}
+.pgroup > summary::-webkit-details-marker { display: none; }
+.pgroup > summary::before {
+  content: '▸'; font-size: 9px; color: var(--muted);
+  width: 9px; transition: .12s;
+}
+.pgroup[open] > summary::before { transform: rotate(90deg); }
+.pgroup > summary:hover { background: var(--panel); color: var(--ink); }
+.pgroup[open] > summary { border-bottom: 1px solid var(--line); background: var(--panel); }
+.pgroup[open] { background: transparent; }
+.pgroup.changed > summary { color: var(--accent); }
+.pgroup-tag {
+  margin-left: auto; font-size: 10px; color: var(--accent);
+  background: var(--accent-soft); border-radius: 4px; padding: 0 5px; line-height: 1.6;
+}
+.pgroup .pgroup-body {
+  display: flex; flex-direction: column; gap: 10px; padding: 10px 11px 11px;
+}
 .drop-zone {
   border: 1.5px dashed var(--line-2); border-radius: 9px;
   padding: 22px; text-align: center; color: var(--muted);
