@@ -2,6 +2,7 @@
 
 真正出图在 worker.run_job 里串行跑，这里只建任务、查状态、取消。
 """
+import json
 import os
 import time
 
@@ -209,6 +210,51 @@ def custom_images():
     return db.list_images(kind='custom')
 
 
+def _custom_opts(raw):
+    """自定义出图的覆盖项：宽高 + 工作流 + 那份工作流自带的模型 / 采样参数。
+
+    坏数据直接拒掉，别让 worker 去兜底。宽高统一对齐 64 并钳在 256-2048
+    （SD / SDXL / Flux 都对 64 更友好）；工作流必须是能解析的 JSON，
+    出图时整份替换设置里的模板，模板里的 {{ckpt}} / {{steps}} 等占位符也按这次的参数填。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key in ('width', 'height'):
+        val = raw.get(key)
+        if val in (None, ''):
+            continue
+        try:
+            n = int(val)
+        except (TypeError, ValueError):
+            raise HTTPException(400, '尺寸必须是整数')
+        out[key] = max(256, min(2048, int(round(n / 64.0)) * 64))
+    steps = raw.get('steps')
+    if steps not in (None, ''):
+        try:
+            out['steps'] = max(1, min(200, int(steps)))
+        except (TypeError, ValueError):
+            raise HTTPException(400, '步数必须是整数')
+    cfg = raw.get('cfg')
+    if cfg not in (None, ''):
+        try:
+            out['cfg'] = max(0.0, min(30.0, float(cfg)))
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'CFG 必须是数字')
+    for key in ('ckpt', 'sampler', 'scheduler'):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()
+    wf = raw.get('workflow')
+    if isinstance(wf, str) and wf.strip():
+        try:
+            json.loads(wf)
+        except Exception as e:
+            raise HTTPException(400, '工作流不是合法 JSON：%s' % e)
+        out['workflow'] = wf
+    return out
+
+
 @router.post('/api/custom/generate')
 async def custom_generate(req: Request):
     """自定义提示词出图：入库时打上 kind=custom，和分镜图、选段图彻底分开。"""
@@ -217,4 +263,5 @@ async def custom_generate(req: Request):
     if not prompt:
         raise HTTPException(400, '提示词是空的')
     ref_ids = body.get('refCharacterIds') or []
-    return db.add_job(None, prompt, _seed_of(body), ref_ids, kind='custom')
+    opts = _custom_opts(body.get('opts'))
+    return db.add_job(None, prompt, _seed_of(body), ref_ids, kind='custom', opts=opts)

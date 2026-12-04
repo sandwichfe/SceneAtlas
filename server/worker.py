@@ -67,9 +67,36 @@ def pick_image_backend(img_cfg):
                            '或填 OpenAI 兼容图像接口（Base URL + 模型名）')
 
 
+def _apply_job_opts(img_cfg, opts):
+    """把本次任务的覆盖项盖到出图配置上。
+
+    认这些字段：width / height / workflow，以及那份工作流自带的
+    ckpt / steps / cfg / sampler / scheduler —— 只换模板不换模型的话，
+    出来的画风仍是全局那套，等于没按选的工作流出图。
+
+    必须在 pick_image_backend 之前调用：模板和 checkpoint 换了会连带影响
+    「要不要 checkpoint」的判断。OpenAI 那套只认 "宽x高" 字符串，尺寸一起同步过去。
+    """
+    if not isinstance(opts, dict) or not opts:
+        return img_cfg
+    for key in ('width', 'height', 'steps'):
+        if opts.get(key):
+            img_cfg[key] = int(opts[key])
+    if opts.get('cfg'):
+        img_cfg['cfg'] = float(opts['cfg'])
+    for key in ('ckpt', 'sampler', 'scheduler', 'workflow'):
+        if opts.get(key):
+            img_cfg[key] = opts[key]
+    if opts.get('width') or opts.get('height'):
+        oc = dict(img_cfg.get('openai') or {})
+        oc['size'] = '%dx%d' % (img_cfg.get('width', 1024), img_cfg.get('height', 576))
+        img_cfg['openai'] = oc
+    return img_cfg
+
+
 async def run_job(job):
     jid = job['id']
-    img_cfg = load_settings()['image']
+    img_cfg = _apply_job_opts(load_settings()['image'], job.get('opts'))
     c_hdr = comfy_headers(None, img_cfg)              # ComfyUI 的自定义请求头，下面每个请求都带上
     backend = img_cfg.get('provider') or 'comfyui'   # 出错时用来决定错误信息里报哪个后端
     st, note = start_extract_log(jid, '出图')        # 调用日志：前端按 job id 轮询
@@ -84,6 +111,10 @@ async def run_job(job):
                  % ((img_cfg.get('openai') or {}).get('model') or '(未填)'))
         else:
             note('后端：本地 ComfyUI · checkpoint %s' % (img_cfg.get('ckpt') or '(模板不需要)'))
+        # 一眼看出这次用的是哪份模板：自定义出图会带自己的一份，别让人猜是不是还走了全局
+        jopts = job.get('opts') or {}
+        note('工作流：%s' % (('本次任务自带（%d 字符）' % len(jopts.get('workflow') or ''))
+                            if jopts.get('workflow') else '设置里的当前模板'))
         note('任务 %s · %d 字提示词' % (jid, len(job['prompt'] or '')))
 
         ref_name = ''

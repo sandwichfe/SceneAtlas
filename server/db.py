@@ -135,6 +135,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   prompt TEXT,
   seed INTEGER,
   ref_ids TEXT,
+  opts TEXT,
   created_at INTEGER,
   updated_at INTEGER
 );
@@ -187,7 +188,8 @@ def init():
         c.execute('CREATE INDEX IF NOT EXISTS idx_images_kind ON images(kind)')
         # 任务也挂 snip_id / kind：必须排在下面那段修复之前，
         # 否则老库（jobs 还没有 snip_id）一执行 j.snip_id 就直接 OperationalError。
-        _ensure_cols(c, 'jobs', ('snip_id', 'kind'))
+        # opts：本次出图自带的覆盖项（宽高 / 工作流），只影响这一条任务
+        _ensure_cols(c, 'jobs', ('snip_id', 'kind', 'opts'))
         # 老数据修复：早期 add_image 漏写 snip_id，选段配图落库后挂不上选段。
         # 用 jobs.image_id 反查补回，并把受影响选段的封面/张数重算一遍。
         fixed = c.execute(
@@ -1036,19 +1038,21 @@ def job_out(r):
         'kind': r['kind'] if 'kind' in keys else 'scene',
         'stage': r['stage'] or '', 'error': r['error'] or '',
         'imageId': r['image_id'], 'prompt': r['prompt'] or '', 'seed': r['seed'],
+        'opts': _loads(r['opts'], {}) if 'opts' in keys else {},
         'createdAt': r['created_at'], 'updatedAt': r['updated_at'],
     }
 
 
-def add_job(scene_id, prompt, seed, ref_ids, snip_id=None, kind='scene'):
+def add_job(scene_id, prompt, seed, ref_ids, snip_id=None, kind='scene', opts=None):
+    """opts 是本次出图的覆盖项（宽高 / 工作流 JSON），worker 出图时临时盖掉设置里的值。"""
     jid = new_id('job')
     now = int(time.time() * 1000)
     with conn() as c:
         c.execute(
-            'INSERT INTO jobs (id, scene_id, snip_id, kind, status, stage, prompt, seed, ref_ids, '
-            'created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT INTO jobs (id, scene_id, snip_id, kind, status, stage, prompt, seed, ref_ids, opts, '
+            'created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
             (jid, scene_id, snip_id, kind, 'queued', '排队中', prompt, seed,
-             json.dumps(ref_ids or []), now, now),
+             json.dumps(ref_ids or []), json.dumps(opts or {}, ensure_ascii=False), now, now),
         )
         r = c.execute('SELECT * FROM jobs WHERE id=?', (jid,)).fetchone()
     return job_out(r)

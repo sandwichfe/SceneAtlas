@@ -2805,7 +2805,20 @@ function openPromptLab() {
       <textarea id="plPrompt" rows="7" spellcheck="false" placeholder="例：cinematic still, a lone woman on a rainy rooftop at night, neon reflections, 35mm"></textarea>
       <button id="plGen" class="btn primary">出图</button>
     </div>
-    <div class="note">原样送出，不拼「设置」里的风格词；出的图只留在本作品的「出图历史」，不进分镜、不进选段配图。Ctrl / ⌘ + Enter 也能出图。</div>
+    <div class="mrow">
+      <div class="mfield" style="flex:0 0 168px;"><label>尺寸档位 · 按总像素算</label>
+        <div class="chip-picker" id="plTier"><button class="chip" data-edge="1024">1K</button><button class="chip" data-edge="2048">2K</button><button class="chip" data-edge="4096">4K</button></div>
+      </div>
+      <div class="mfield"><label>画面比例</label>
+        <div class="chip-picker" id="plRatio">${SIZE_RATIOS.map(k => `<button class="chip" data-ratio="${k}">${k}</button>`).join('')}</div>
+      </div>
+    </div>
+    <div class="mrow">
+      <div class="mfield" style="flex:0 0 96px;"><label>宽</label><input id="plW" type="number" step="64"></div>
+      <div class="mfield" style="flex:0 0 96px;"><label>高</label><input id="plH" type="number" step="64"></div>
+      <div class="mfield"><label>工作流 · 模板库里的名字</label><select id="plWf"></select></div>
+    </div>
+    <div class="note">尺寸和工作流只作用于这里的出图，不动「设置」里的全局值；选模板会连带用它的模型 / 步数 / CFG / 采样器。提示词原样送出，不拼风格词；出的图只留在本作品的「出图历史」，不进分镜、不进选段配图。Ctrl / ⌘ + Enter 也能出图。</div>
     </div>
 
     <div class="set-pane" data-pane="hist">
@@ -2826,6 +2839,36 @@ function openPromptLab() {
   let histImgs = [];        // 出图历史：最新出的在前
   let shown = CUSTOM_PAGE;
 
+  // 尺寸 / 工作流只在这里生效：存在浏览器里，下次打开还是上次那套，不动 settings.json
+  const PL_KEY = 'sa.customImgOpts';
+  let plOpts;
+  try { plOpts = JSON.parse(localStorage.getItem(PL_KEY) || '{}') || {}; } catch (e) { plOpts = {}; }
+  const wIn = m.querySelector('#plW');
+  const hIn = m.querySelector('#plH');
+  const wfSel = m.querySelector('#plWf');
+  const wfLib = (APP.settings.image && APP.settings.image.workflows) || {};
+  // 模板库条目：新格式 {workflow, defaults}，早期只存了一段 JSON 字符串
+  const wfEntry = name => {
+    const e = wfLib[name];
+    return typeof e === 'string' ? { workflow: e, defaults: {} } : (e || {});
+  };
+  wfSel.innerHTML = '<option value="">跟随设置</option>' +
+    Object.keys(wfLib).map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  if (plOpts.wf && wfLib[plOpts.wf]) wfSel.value = plOpts.wf;
+  wIn.value = clampSize(plOpts.width, APP.settings.image.width || 1024);
+  hIn.value = clampSize(plOpts.height, APP.settings.image.height || 576);
+  const sizePicker = bindSizePicker({
+    tierBox: m.querySelector('#plTier'), ratioBox: m.querySelector('#plRatio'), wIn, hIn,
+  });
+  function rememberOpts() {
+    try {
+      localStorage.setItem(PL_KEY, JSON.stringify({
+        width: +wIn.value || 0, height: +hIn.value || 0, wf: wfSel.value,
+      }));
+    } catch (e) { /* 隐私模式下写不进去，忽略 */ }
+  }
+  [wfSel, wIn, hIn].forEach(el => el.addEventListener('change', rememberOpts));
+
   // 分页切换：只切显示，两页的元素一直都在；出完图直接跳到历史页看结果
   const plTabs = m.querySelector('#plTabs');
   function switchTab(name) {
@@ -2841,7 +2884,7 @@ function openPromptLab() {
     m.querySelector('#plHistCount').textContent = histImgs.length ? `共 ${histImgs.length} 张` : '';
     histMore.classList.toggle('hidden', histImgs.length <= shown);
     if (!histImgs.length) {
-      hist.innerHTML = '<div class="note">还没有出图记录。到「自定义出图」页挑一条提示词出图，就会留在这里。</div>';
+      hist.innerHTML = '<div class="note">还没有出图记录。到「出图」页写一条提示词出图，就会留在这里。</div>';
       return;
     }
     hist.innerHTML = `<div class="pl-hist-list">${histImgs.slice(0, shown).map(im => `
@@ -2895,13 +2938,13 @@ function openPromptLab() {
 
   histMore.onclick = () => { shown += CUSTOM_PAGE; paintHistory(); };
 
-  // 出一张自定义图：提示词怎么来的不管，出完把「出图历史」刷一遍
-  async function genImage(prompt, btn) {
+  // 出一张自定义图：opts 是这次的尺寸 / 工作流，后端会按它盖掉设置里的值；出完刷一遍历史
+  async function genImage(prompt, btn, opts) {
     const old = btn.textContent;
     btn.disabled = true;
     btn.textContent = '出图中…';
     try {
-      const job = await API.customGenerate({ prompt, seed: null });
+      const job = await API.customGenerate({ prompt, seed: null, opts });
       // 出图过程同样贴到右下角日志面板
       const log = watchExtractLog(job.id, '出图 · 自定义');
       try {
@@ -2922,11 +2965,27 @@ function openPromptLab() {
     }
   }
 
-  // 框里写什么就送什么：不拼风格词、不过模型
+  // 框里写什么就送什么：不拼风格词、不过模型；宽高按后端口径对齐后一起送出去。
+  // 选了模板就把它的模型 / 采样参数一起带上，不然出图仍是全局那套参数
   genBtn.onclick = () => {
     const p = promptBox.value.trim();
     if (!p) { toast('先写一条提示词', 'err'); promptBox.focus(); return; }
-    genImage(p, genBtn);
+    wIn.value = clampSize(wIn.value, 1024);
+    hIn.value = clampSize(hIn.value, 576);
+    sizePicker.mark();
+    rememberOpts();
+    const picked = wfEntry(wfSel.value);
+    const dft = picked.defaults || {};
+    genImage(p, genBtn, {
+      width: +wIn.value,
+      height: +hIn.value,
+      workflow: picked.workflow || '',
+      ckpt: dft.ckpt || '',
+      steps: dft.steps,
+      cfg: dft.cfg,
+      sampler: dft.sampler || '',
+      scheduler: dft.scheduler || '',
+    });
   };
   // Ctrl / ⌘ + Enter 直接出图，回车仍然正常换行
   promptBox.onkeydown = e => {
@@ -2960,6 +3019,92 @@ function readHdrRows(box) {
 }
 function bindHdrRows(box) {
   box.querySelectorAll('.hdr-del').forEach(b => { b.onclick = () => b.closest('.hdr-row').remove(); });
+}
+
+/* ---- 尺寸档位 / 画面比例：设置页与「自定义出图」共用 ----
+   按「总像素面积」换算，不按长边算——比例越极端，长边折算掉的像素越多，画质越差。
+   1K≈1MP、2K≈2MP、4K≈4MP；基准用 SDXL 常用桶（Flux / Krea 同为 1MP 训练桶），
+   换档时按面积等比缩放边长，再一律对齐到 64 的倍数（非 64 倍数易出构图异常、边缘重复、人物被裁）。
+   只是帮用户算数，宽高仍是那两个输入框说了算；手改宽高后 chip 会按实际值重新点亮。 */
+const SIZE_BASE = {
+  '1:1': [1024, 1024],
+  '4:3': [1152, 896], '3:4': [896, 1152],
+  '16:9': [1344, 768], '9:16': [768, 1344],
+  '3:2': [1216, 832], '2:3': [832, 1216],
+  '21:9': [1536, 640],
+};
+const SIZE_RATIOS = Object.keys(SIZE_BASE);   // 比例 chip 的顺序就按这个来
+const snap64 = v => Math.max(64, Math.round(v / 64) * 64);
+// 宽高统一钳在 256-2048 并补齐 64 的倍数，和后端 _custom_opts 的口径一致
+const clampSize = (v, dflt) => Math.min(2048, Math.max(256, snap64(+v || dflt)));
+const ratioVal = key => {
+  const p = key.split(':');
+  return (+p[0] || 1) / (+p[1] || 1);
+};
+// edge 传 1024 / 2048 / 4096：面积预算分别是 1K 的 1 / 2 / 4 倍，边长按 √倍数 缩放后再对齐 64
+function sizeByPreset(edge, key) {
+  const base = SIZE_BASE[key] || SIZE_BASE['1:1'];
+  const s = Math.sqrt(edge / 1024) || 1;
+  return { w: snap64(base[0] * s), h: snap64(base[1] * s) };
+}
+// 给「档位 chips + 比例 chips + 宽高输入框」挂上联动；返回 mark，改完宽高想重算 chip 时用
+function bindSizePicker({ tierBox, ratioBox, wIn, hIn }) {
+  const tierChips = [...tierBox.querySelectorAll('.chip')];
+  const ratioChips = [...ratioBox.querySelectorAll('.chip')];
+  // chip 点亮：尺寸正好等于某个「档位 × 比例」时两边都亮；档位始终按当前总像素离哪档预算最近来亮，
+  // 比例要误差 2% 内才算命中，手填的自定义尺寸就不会被误标成某个比例
+  function markSizePreset() {
+    const w = +wIn.value || 0;
+    const h = +hIn.value || 0;
+    const area = w * h;
+    const r = h > 0 ? w / h : 0;
+    let hitTier = null;
+    let hitRatio = null;
+    tierChips.forEach(tb => ratioChips.forEach(rb => {
+      const size = sizeByPreset(+tb.dataset.edge, rb.dataset.ratio);
+      if (size.w === w && size.h === h) { hitTier = tb; hitRatio = rb; }
+    }));
+    // 档位预算 = edge × 1024，即 1K 1.05MP / 2K 2.1MP / 4K 4.2MP
+    const nearTier = area > 0
+      ? tierChips.reduce((a, b) =>
+          Math.abs(Math.log(+b.dataset.edge * 1024 / area)) < Math.abs(Math.log(+a.dataset.edge * 1024 / area)) ? b : a)
+      : tierChips[0];
+    let bestRatio = null;
+    let bestDiff = Infinity;
+    ratioChips.forEach(rb => {
+      const diff = r > 0 ? Math.abs(ratioVal(rb.dataset.ratio) - r) / r : Infinity;
+      if (diff < bestDiff) { bestDiff = diff; bestRatio = rb; }
+    });
+    const ratioOn = hitRatio || (bestDiff <= 0.02 ? bestRatio : null);
+    tierChips.forEach(b => b.classList.toggle('on', b === (hitTier || nearTier)));
+    ratioChips.forEach(b => b.classList.toggle('on', b === ratioOn));
+  }
+  // 点比例时档位取点亮的那个（档位总会亮）；点档位时比例取点亮的，没亮就按当前宽高取最接近的
+  function litRatioKey() {
+    const on = ratioBox.querySelector('.chip.on');
+    if (on) return on.dataset.ratio;
+    const r = (+wIn.value || 1) / (+hIn.value || 1);
+    return ratioChips.reduce((a, b) =>
+      Math.abs(ratioVal(b.dataset.ratio) - r) < Math.abs(ratioVal(a.dataset.ratio) - r) ? b : a).dataset.ratio;
+  }
+  const applySizePreset = (edge, key) => {
+    const size = sizeByPreset(edge, key);
+    wIn.value = size.w;
+    hIn.value = size.h;
+    markSizePreset();
+  };
+  tierChips.forEach(b => {
+    b.onclick = () => applySizePreset(+b.dataset.edge, litRatioKey());
+  });
+  ratioChips.forEach(b => {
+    b.onclick = () => {
+      const onTier = tierBox.querySelector('.chip.on');
+      applySizePreset(onTier ? +onTier.dataset.edge : 1024, b.dataset.ratio);
+    };
+  });
+  [wIn, hIn].forEach(el => el.addEventListener('input', markSizePreset));
+  markSizePreset();
+  return { mark: markSizePreset };
 }
 
 function openSettings() {
@@ -3080,16 +3225,21 @@ function openSettings() {
     </div>
     <div class="mfield"><label>负向提示词</label><textarea id="setNeg" rows="2">${esc(s.image.negative)}</textarea></div>
 
-    <div class="sect-title">从 ComfyUI 拉取工作流</div>
-    <div class="note">读 ComfyUI 里「工作流」保存的 JSON（画布格式也行），后端会当场转成 API 格式，并把模型 / 种子 / 正负提示词 / 分辨率换成占位符，出图时用这里的设置填值。载入只换模板并回填模型 / 步数 / CFG / 采样器，宽高不跟着工作流走，仍用上面的档位 / 比例。</div>
+    <div class="sect-title">模板库 · 从 ComfyUI 选一份存进来</div>
+    <div class="note">「刷新列表」读 ComfyUI 里保存的工作流（画布格式也行，后端会当场转成 API 格式）；选中一份点「存为模板」就进库，名字用工作流文件名，<b>点完即存盘</b>。每份模板会把工作流自带的 checkpoint / 步数 / CFG / 采样器一起存下来，「自定义出图」选它出图时按这些来，只有宽高仍用那边的档位 / 比例。想让它同时当全局默认，用下面的「载入为当前」再点「保存」。</div>
     <div class="mrow">
-      <div class="mfield"><label>工作流</label><select id="wfPick"><option value="">先点「刷新列表」</option></select></div>
-      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm" id="btnWfList" style="white-space:nowrap;">刷新列表</button></div>
-      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm primary" id="btnWfLoad" style="white-space:nowrap;">载入模板</button></div>
+      <div class="mfield"><label>ComfyUI 里保存的工作流</label><select id="wfPick"><option value="">先点「刷新列表」</option></select></div>
+      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm ghost" id="btnWfList" style="white-space:nowrap;">刷新列表</button></div>
+      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm primary" id="btnWfSave" style="white-space:nowrap;">存为模板</button></div>
     </div>
     <div class="note" id="wfNote"></div>
+    <div class="mrow">
+      <div class="mfield"><label>已存的模板</label><select id="setWfLib"><option value="">（还没有模板）</option></select></div>
+      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm" id="btnWfLibLoad" style="white-space:nowrap;">载入为当前</button></div>
+      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm ghost" id="btnWfLibDel" style="white-space:nowrap;">删除</button></div>
+    </div>
 
-    <div class="sect-title">Workflow 模板</div>
+    <div class="sect-title">当前生效的模板</div>
     <div class="note">ComfyUI 的 API 格式 JSON，用占位符标记要替换的位置：<code>{{prompt}}</code> <code>{{negative}}</code> <code>{{seed}}</code> <code>{{steps}}</code> <code>{{cfg}}</code> <code>{{width}}</code> <code>{{height}}</code> <code>{{ckpt}}</code> <code>{{prefix}}</code> <code>{{ref_image}}</code>。<br>要融合参考图，就把模板换成带 LoadImage / IPAdapter 的版本，并在 LoadImage 节点的 image 字段写 <code>{{ref_image}}</code>。</div>
     <div class="mfield">
       <textarea id="setWf" rows="10" style="font-size:11px;">${esc(s.image.workflow)}</textarea>
@@ -3140,6 +3290,7 @@ function openSettings() {
       s.stylePresets = stylePresets;
       try { JSON.parse(m.querySelector('#setWf').value); s.image.workflow = m.querySelector('#setWf').value; }
       catch (e) { toast('workflow 模板不是合法 JSON，未保存该字段', 'err'); }
+      s.image.workflows = wfLib;   // 模板库整份覆盖，删掉的模板就是真删了
       s.image.openai.baseUrl = m.querySelector('#setImgBase').value.trim();
       s.image.openai.model = m.querySelector('#setImgModel').value.trim();
       s.image.openai.apiKey = m.querySelector('#setImgKey').value.trim();
@@ -3212,88 +3363,13 @@ function openSettings() {
     if (tab) tab.click();
   };
 
-  // 尺寸档位 / 画面比例：按「总像素面积」换算，不按长边算——比例越极端，长边折算掉的像素越多，画质越差。
-  // 1K≈1MP、2K≈2MP、4K≈4MP；基准用 SDXL 常用桶（Flux / Krea 同为 1MP 训练桶），
-  // 换档时按面积等比缩放边长，再一律对齐到 64 的倍数（非 64 倍数易出构图异常、边缘重复、人物被裁）。
-  // 只是帮用户算数，宽高仍是那两个输入框说了算；手改宽高后 chip 会按实际值重新点亮。
-  const SIZE_BASE = {
-    '1:1': [1024, 1024],
-    '4:3': [1152, 896], '3:4': [896, 1152],
-    '16:9': [1344, 768], '9:16': [768, 1344],
-    '3:2': [1216, 832], '2:3': [832, 1216],
-    '21:9': [1536, 640],
-  };
-  const tierBox = m.querySelector('#setTier');
-  const ratioBox = m.querySelector('#setRatio');
-  const wIn = m.querySelector('#setW');
-  const hIn = m.querySelector('#setH');
-  const snap64 = v => Math.max(64, Math.round(v / 64) * 64);
-  const ratioVal = key => {
-    const p = key.split(':');
-    return (+p[0] || 1) / (+p[1] || 1);
-  };
-  // edge 传 1024 / 2048 / 4096：面积预算分别是 1K 的 1 / 2 / 4 倍，边长按 √倍数 缩放后再对齐 64
-  const sizeByPreset = (edge, key) => {
-    const base = SIZE_BASE[key] || SIZE_BASE['1:1'];
-    const s = Math.sqrt(edge / 1024) || 1;
-    return { w: snap64(base[0] * s), h: snap64(base[1] * s) };
-  };
-  // chip 点亮：尺寸正好等于某个「档位 × 比例」时两边都亮；档位始终按当前总像素离哪档预算最近来亮，
-  // 比例要误差 2% 内才算命中，手填的自定义尺寸就不会被误标成某个比例
-  function markSizePreset() {
-    const w = +wIn.value || 0;
-    const h = +hIn.value || 0;
-    const area = w * h;
-    const r = h > 0 ? w / h : 0;
-    const tierChips = [...tierBox.querySelectorAll('.chip')];
-    const ratioChips = [...ratioBox.querySelectorAll('.chip')];
-    let hitTier = null;
-    let hitRatio = null;
-    tierChips.forEach(tb => ratioChips.forEach(rb => {
-      const size = sizeByPreset(+tb.dataset.edge, rb.dataset.ratio);
-      if (size.w === w && size.h === h) { hitTier = tb; hitRatio = rb; }
-    }));
-    // 档位预算 = edge × 1024，即 1K 1.05MP / 2K 2.1MP / 4K 4.2MP
-    const nearTier = area > 0
-      ? tierChips.reduce((a, b) =>
-          Math.abs(Math.log(+b.dataset.edge * 1024 / area)) < Math.abs(Math.log(+a.dataset.edge * 1024 / area)) ? b : a)
-      : tierChips[0];
-    let bestRatio = null;
-    let bestDiff = Infinity;
-    ratioChips.forEach(rb => {
-      const diff = r > 0 ? Math.abs(ratioVal(rb.dataset.ratio) - r) / r : Infinity;
-      if (diff < bestDiff) { bestDiff = diff; bestRatio = rb; }
-    });
-    const ratioOn = hitRatio || (bestDiff <= 0.02 ? bestRatio : null);
-    tierChips.forEach(b => b.classList.toggle('on', b === (hitTier || nearTier)));
-    ratioChips.forEach(b => b.classList.toggle('on', b === ratioOn));
-  }
-  // 点比例时档位取点亮的那个（档位总会亮）；点档位时比例取点亮的，没亮就按当前宽高取最接近的
-  function litRatioKey() {
-    const on = ratioBox.querySelector('.chip.on');
-    if (on) return on.dataset.ratio;
-    const r = (+wIn.value || 1) / (+hIn.value || 1);
-    const chips = [...ratioBox.querySelectorAll('.chip')];
-    return chips.reduce((a, b) =>
-      Math.abs(ratioVal(b.dataset.ratio) - r) < Math.abs(ratioVal(a.dataset.ratio) - r) ? b : a).dataset.ratio;
-  }
-  const applySizePreset = (edge, key) => {
-    const size = sizeByPreset(edge, key);
-    wIn.value = size.w;
-    hIn.value = size.h;
-    markSizePreset();
-  };
-  [...tierBox.querySelectorAll('.chip')].forEach(b => {
-    b.onclick = () => applySizePreset(+b.dataset.edge, litRatioKey());
+  // 尺寸档位 / 画面比例：算法见 bindSizePicker（设置页和「自定义出图」共用一套）
+  bindSizePicker({
+    tierBox: m.querySelector('#setTier'),
+    ratioBox: m.querySelector('#setRatio'),
+    wIn: m.querySelector('#setW'),
+    hIn: m.querySelector('#setH'),
   });
-  [...ratioBox.querySelectorAll('.chip')].forEach(b => {
-    b.onclick = () => {
-      const onTier = tierBox.querySelector('.chip.on');
-      applySizePreset(onTier ? +onTier.dataset.edge : 1024, b.dataset.ratio);
-    };
-  });
-  [wIn, hIn].forEach(el => el.addEventListener('input', markSizePreset));
-  markSizePreset();
 
   // 出图后端自检：选了 ComfyUI 但没配全时，后端会静默回退到另一套，
   // 这里提前把原因写在 ComfyUI 页上，免得用户以为切换已经生效（判定与后端 pick_image_backend 对齐）
@@ -3456,9 +3532,33 @@ function openSettings() {
       btn.textContent = '测试连接';
     }
   };
-  // 拉 ComfyUI 里保存的工作流，转成 API 格式塞进模板
+  // 模板库：先改内存里的副本，存 / 删立刻落盘
+  const wfLib = JSON.parse(JSON.stringify(s.image.workflows || {}));
+  const wfLibSel = m.querySelector('#setWfLib');
   const wfPick = m.querySelector('#wfPick');
   const wfNote = m.querySelector('#wfNote');
+  // 一条模板 = {workflow, defaults}；早期只存了 JSON 字符串，这里统一成新结构再取
+  function wfOf(entry) {
+    return typeof entry === 'string' ? { workflow: entry, defaults: {} } : (entry || {});
+  }
+  function paintWfLib(pick) {
+    wfLibSel.innerHTML = '<option value="">（还没有模板）</option>' +
+      Object.keys(wfLib).map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    if (pick && wfLib[pick]) wfLibSel.value = pick;
+  }
+  paintWfLib();
+  // 模板库自己立刻落盘：存 / 删马上写进 settings.json，不等底部「保存」（其余表单项仍走「保存」）
+  async function saveWfLib(pick) {
+    s.image.workflows = wfLib;
+    paintWfLib(pick);
+    try {
+      await saveSettings();
+    } catch (e) {
+      toast('模板库没存进设置：' + e.message, 'err');
+    }
+  }
+
+  // 列 ComfyUI 里保存的工作流
   m.querySelector('#btnWfList').onclick = async (e) => {
     const btn = e.target;
     btn.disabled = true;
@@ -3472,7 +3572,7 @@ function openSettings() {
         ? items.map(x => `<option value="${esc(x.path)}">${esc(x.name)}</option>`).join('')
         : '<option value="">ComfyUI 里没有保存的工作流</option>';
       wfNote.textContent = items.length
-        ? `共 ${items.length} 个工作流，选中后点「载入模板」`
+        ? `共 ${items.length} 个工作流，选一份点「存为模板」`
         : '没读到工作流：先在 ComfyUI 里点保存，工作流会存到 user/default/workflows。';
       toast(items.length ? `读到 ${items.length} 个工作流` : '没有找到工作流', items.length ? 'ok' : 'err');
     } catch (err) {
@@ -3482,42 +3582,41 @@ function openSettings() {
       btn.textContent = '刷新列表';
     }
   };
-  m.querySelector('#btnWfLoad').onclick = async (e) => {
+
+  // 存为模板：拉这份（画布格式当场转 API 格式）→ 进模板库，存完立刻落盘，不用再点「保存」
+  m.querySelector('#btnWfSave').onclick = async (e) => {
     const btn = e.target;
     const path = wfPick.value;
-    if (!path) { toast('先选一个工作流', 'err'); return; }
+    if (!path) { toast('先点「刷新列表」，再选一份工作流', 'err'); return; }
+    const name = (wfPick.options[wfPick.selectedIndex].textContent || '').trim() || '未命名模板';
     btn.disabled = true;
-    btn.textContent = '转换中…';
+    btn.textContent = '保存中…';
     try {
       const url = m.querySelector('#setComfy').value.trim();
       const res = await API.comfyPullWorkflow({ url, path, headers: readHdrRows(hdrBox) });
-      m.querySelector('#setWf').value = res.workflow;
-      // 把工作流里的实际参数回填到表单，否则表单还是旧值，看起来像没生效
+      // 模板不只存图结构：把工作流自带的模型 / 采样参数一起存下来，
+      // 否则出图时这些占位符仍按全局设置填，画风还是全局那套
       const d = res.defaults || {};
-      const put = (sel, v) => {
-        if (v === undefined || v === null || v === '') return;
-        const box = m.querySelector(sel);
-        if (box) box.value = v;
+      wfLib[name] = {
+        workflow: res.workflow,
+        defaults: {
+          ckpt: d.ckpt || '', steps: d.steps, cfg: d.cfg,
+          sampler: d.sampler || '', scheduler: d.scheduler || '',
+        },
       };
-      put('#setCkpt', d.ckpt);
-      put('#setSteps', d.steps);
-      put('#setCfg', d.cfg);
-      put('#setSampler', d.sampler);
-      put('#setScheduler', d.scheduler);
-      // 宽高不跟着工作流走：档位 / 比例算出来的值才是出图要用的，载入只换模板
-      const filled = [d.ckpt && '模型', d.steps !== undefined && '步数', d.cfg !== undefined && 'CFG',
-        d.sampler && '采样器', d.scheduler && '调度器'].filter(Boolean).join(' / ');
+      await saveWfLib(name);
       const bound = (res.bound || []).join(' / ');
-      wfNote.textContent = `已载入 ${res.nodes} 个节点` + (bound ? `，占位符：${bound}` : '，没有自动绑定占位符')
-        + (filled ? `；表单已按工作流填好：${filled}` : '')
-        + ((d.width && d.height) ? `；工作流自带 ${d.width}×${d.height} 未覆盖，出图仍用上面的档位 / 比例` : '')
+      wfNote.textContent = `已存入模板库「${name}」：${res.nodes} 个节点`
+        + (bound ? `，占位符：${bound}` : '，没有自动绑定占位符')
+        + (d.ckpt ? `；自带模型 ${d.ckpt}` : '')
+        + ((d.width && d.height) ? `；工作流自带 ${d.width}×${d.height}，出图时按所选尺寸填占位符` : '')
         + ((res.warnings || []).length ? '。' + res.warnings.join('；') : '');
-      toast('模板已载入，点「保存」生效', 'ok');
+      toast(`已存入模板库：${name}`, 'ok');
     } catch (err) {
       toast(err.message, 'err');
     } finally {
       btn.disabled = false;
-      btn.textContent = '载入模板';
+      btn.textContent = '存为模板';
     }
   };
   m.querySelector('#btnResetWf').onclick = async () => {
@@ -3525,6 +3624,22 @@ function openSettings() {
       const d = await API.defaultWorkflow();
       m.querySelector('#setWf').value = d.workflow;
     } catch (e) { toast(e.message, 'err'); }
+  };
+
+  // 从模板库取一份填到「当前生效的模板」，改完点「保存」才写盘
+  m.querySelector('#btnWfLibLoad').onclick = () => {
+    const name = wfLibSel.value;
+    if (!name) { toast('先选一份模板', 'err'); return; }
+    m.querySelector('#setWf').value = wfOf(wfLib[name]).workflow;
+    wfNote.textContent = `已载入模板「${name}」，点「保存」生效`;
+  };
+  m.querySelector('#btnWfLibDel').onclick = async () => {
+    const name = wfLibSel.value;
+    if (!name) { toast('先选一份模板', 'err'); return; }
+    if (!confirm(`删除模板「${name}」？只删库里的这份，当前生效的工作流不变`)) return;
+    delete wfLib[name];
+    await saveWfLib();
+    toast(`已删除模板：${name}`, 'ok');
   };
 }
 

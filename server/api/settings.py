@@ -23,6 +23,8 @@ async def put_settings(req: Request):
                 continue
             if k == 'comfyHeaders':   # 请求头整体替换：页面上删掉的那条要真的消失
                 dst[k] = {str(a).strip(): str(b) for a, b in (v or {}).items() if str(a).strip()}
+            elif k == 'workflows':    # 工作流模板库同理：删掉的模板别被递归合并留下来
+                dst[k] = {str(a): b for a, b in (v or {}).items() if str(a).strip()}
             elif isinstance(v, dict) and isinstance(dst.get(k), dict):
                 merge(dst[k], v, key_path + '.' + k)
             elif k in ('apiKey',) and (v == '' or v is None):
