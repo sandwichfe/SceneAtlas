@@ -2,7 +2,7 @@
 from fastapi import APIRouter, HTTPException, Request
 
 from .. import db, llm
-from ..config import load_settings, public_settings, save_settings
+from ..config import apply_style_preset, load_settings, public_settings, save_settings
 
 router = APIRouter()
 
@@ -31,6 +31,9 @@ async def put_settings(req: Request):
                 dst[k] = v
 
     merge(cur, incoming)
+    # 画风切换：预设是这三段词的源头，合并后按当前画风重算顶层字段；旧前端没带这两个字段就别动
+    if 'stylePreset' in incoming or 'stylePresets' in incoming:
+        apply_style_preset(cur)
     # 和内置默认一模一样、或者被清空的提示词都不落盘：以后改代码里的默认值仍能生效
     prompts = cur['llm'].get('prompts') or {}
     for k in [k for k, v in prompts.items()

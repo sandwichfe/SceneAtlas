@@ -49,6 +49,9 @@ function toast(msg, kind) {
 /* 设置以后端为准（密钥不出服务端），这里只保留一份结构兜底 */
 const DEFAULT_SETTINGS = () => ({
   llm: { baseUrl: '', apiKey: '', model: '', hasKey: false, concurrency: 2, prompts: {} },
+  // 画风：每种画风各存一份 { style, styleZh, negative }，默认值由后端 config.STYLE_PRESETS 下发
+  stylePreset: 'film',
+  stylePresets: {},
   style: '',
   styleZh: '',
   image: {
@@ -2873,6 +2876,14 @@ function openSettings() {
       <textarea id="setPLabUser" rows="14">${esc((s.llm.prompts || {}).labUser || '')}</textarea></div>
     <button class="mini-btn" id="btnPromptReset" style="align-self:flex-start;">恢复默认提示词</button>
 
+    <div class="sect-title">画风</div>
+    <div class="note">换画风会把下面三段词一起换掉：英文风格词、中文风格词，以及「ComfyUI 出图」页的负向提示词（写实要压卡通，动漫要压照片质感）。上面的抽取提示词两套共用，不用改。每种画风各存一份，来回切不会丢改过的词；选完点「保存」生效。</div>
+    <div class="mfield" style="max-width:240px;"><label>画风预设</label>
+      <select id="setStylePreset">
+        <option value="film" ${s.stylePreset === 'anime' ? '' : 'selected'}>电影写实</option>
+        <option value="anime" ${s.stylePreset === 'anime' ? 'selected' : ''}>动漫</option>
+      </select></div>
+
     <div class="sect-title">全局风格词</div>
     <div class="mfield"><label>英文风格词 · 会拼在每条英文提示词最前面，一本书只改一次</label>
       <textarea id="setStyle" rows="2">${esc(s.style)}</textarea></div>
@@ -2963,6 +2974,10 @@ function openSettings() {
       s.image.sampler = m.querySelector('#setSampler').value.trim();
       s.image.scheduler = m.querySelector('#setScheduler').value.trim();
       s.image.negative = m.querySelector('#setNeg').value;
+      // 画风：把表单里的三段词存回当前画风，再整体下发；后端保存时会按 stylePreset 重算生效值
+      s.stylePreset = m.querySelector('#setStylePreset').value;
+      stylePresets[s.stylePreset] = { style: s.style, styleZh: s.styleZh, negative: s.image.negative };
+      s.stylePresets = stylePresets;
       try { JSON.parse(m.querySelector('#setWf').value); s.image.workflow = m.querySelector('#setWf').value; }
       catch (e) { toast('workflow 模板不是合法 JSON，未保存该字段', 'err'); }
       s.image.openai.baseUrl = m.querySelector('#setImgBase').value.trim();
@@ -2996,6 +3011,39 @@ function openSettings() {
   m.querySelectorAll('#setLang button').forEach(b => {
     b.onclick = () => setLang(b.dataset.lang);
   });
+
+  // 画风预设：每种画风各存一份「英文风格词 / 中文风格词 / 负向提示词」，
+  // 切换时先把手上的编辑存回当前画风，再填另一份，来回切不丢；仍要点「保存」才生效
+  const stylePresets = JSON.parse(JSON.stringify(s.stylePresets || {}));
+  if (!stylePresets.film) {
+    stylePresets.film = { style: s.style || '', styleZh: s.styleZh || '', negative: s.image.negative || '' };
+  }
+  if (!stylePresets.anime) {
+    stylePresets.anime = { style: '', styleZh: '', negative: '' };
+  }
+  const presetSel = m.querySelector('#setStylePreset');
+  const styleBoxes = {
+    style: m.querySelector('#setStyle'),
+    styleZh: m.querySelector('#setStyleZh'),
+    negative: m.querySelector('#setNeg'),
+  };
+  let curPreset = presetSel.value;
+  const fillStylePreset = p => {
+    styleBoxes.style.value = p.style || '';
+    styleBoxes.styleZh.value = p.styleZh || '';
+    styleBoxes.negative.value = p.negative || '';
+  };
+  presetSel.onchange = () => {
+    // 先把手上的编辑存回旧画风，避免切过去再切回来时被默认值盖掉
+    stylePresets[curPreset] = {
+      style: styleBoxes.style.value,
+      styleZh: styleBoxes.styleZh.value,
+      negative: styleBoxes.negative.value,
+    };
+    curPreset = presetSel.value;
+    fillStylePreset(stylePresets[curPreset]);
+    toast(`已填好「${presetSel.selectedOptions[0].textContent}」的风格词，点「保存」生效`, 'ok');
+  };
 
   // 换出图方式时跳到对应页，免得改了方式还翻不到要填的配置
   const provBox = m.querySelector('#setProv');
