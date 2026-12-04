@@ -3021,6 +3021,15 @@ function openSettings() {
     <div class="note" id="ckptNote"></div>
     <div class="note warn" id="comfyWarn" style="display:none;"></div>
     <div class="mrow">
+      <div class="mfield" style="flex:0 0 178px;"><label>尺寸档位 · 按总像素算</label>
+        <div class="chip-picker" id="setTier"><button class="chip" data-edge="1024">1K</button><button class="chip" data-edge="2048">2K</button><button class="chip" data-edge="4096">4K</button></div>
+      </div>
+      <div class="mfield"><label>画面比例 · 点一下按档位换算宽高</label>
+        <div class="chip-picker" id="setRatio"><button class="chip" data-ratio="1:1">1:1</button><button class="chip" data-ratio="4:3">4:3</button><button class="chip" data-ratio="3:4">3:4</button><button class="chip" data-ratio="16:9">16:9</button><button class="chip" data-ratio="9:16">9:16</button><button class="chip" data-ratio="3:2">3:2</button><button class="chip" data-ratio="2:3">2:3</button><button class="chip" data-ratio="21:9">21:9</button></div>
+      </div>
+    </div>
+    <div class="note">档位按总像素算：1K≈1MP、2K≈2MP、4K≈4MP；基准用 SDXL 常用桶（Flux / Krea 同为 1MP 训练桶，可直接用）。边长一律对齐 64 的倍数，否则 SD / SDXL / Flux 易出构图异常、边缘重复。4K 本地直出显存和耗时都吃紧，更适合当「放大目标」，实际生成建议 1K / 2K；9:16、21:9 这类极端比例构图不稳，先出一张试再批量。</div>
+    <div class="mrow">
       <div class="mfield"><label>宽</label><input id="setW" type="number" value="${s.image.width}"></div>
       <div class="mfield"><label>高</label><input id="setH" type="number" value="${s.image.height}"></div>
       <div class="mfield"><label>步数</label><input id="setSteps" type="number" value="${s.image.steps}"></div>
@@ -3033,7 +3042,7 @@ function openSettings() {
     <div class="mfield"><label>负向提示词</label><textarea id="setNeg" rows="2">${esc(s.image.negative)}</textarea></div>
 
     <div class="sect-title">从 ComfyUI 拉取工作流</div>
-    <div class="note">读 ComfyUI 里「工作流」保存的 JSON（画布格式也行），后端会当场转成 API 格式，并把模型 / 种子 / 正负提示词 / 分辨率换成占位符，出图时用这里的设置填值。</div>
+    <div class="note">读 ComfyUI 里「工作流」保存的 JSON（画布格式也行），后端会当场转成 API 格式，并把模型 / 种子 / 正负提示词 / 分辨率换成占位符，出图时用这里的设置填值。载入只换模板并回填模型 / 步数 / CFG / 采样器，宽高不跟着工作流走，仍用上面的档位 / 比例。</div>
     <div class="mrow">
       <div class="mfield"><label>工作流</label><select id="wfPick"><option value="">先点「刷新列表」</option></select></div>
       <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm" id="btnWfList" style="white-space:nowrap;">刷新列表</button></div>
@@ -3163,6 +3172,89 @@ function openSettings() {
     const tab = setTabs.querySelector(`button[data-tab="${provBox.value === 'openai' ? 'openai' : 'comfy'}"]`);
     if (tab) tab.click();
   };
+
+  // 尺寸档位 / 画面比例：按「总像素面积」换算，不按长边算——比例越极端，长边折算掉的像素越多，画质越差。
+  // 1K≈1MP、2K≈2MP、4K≈4MP；基准用 SDXL 常用桶（Flux / Krea 同为 1MP 训练桶），
+  // 换档时按面积等比缩放边长，再一律对齐到 64 的倍数（非 64 倍数易出构图异常、边缘重复、人物被裁）。
+  // 只是帮用户算数，宽高仍是那两个输入框说了算；手改宽高后 chip 会按实际值重新点亮。
+  const SIZE_BASE = {
+    '1:1': [1024, 1024],
+    '4:3': [1152, 896], '3:4': [896, 1152],
+    '16:9': [1344, 768], '9:16': [768, 1344],
+    '3:2': [1216, 832], '2:3': [832, 1216],
+    '21:9': [1536, 640],
+  };
+  const tierBox = m.querySelector('#setTier');
+  const ratioBox = m.querySelector('#setRatio');
+  const wIn = m.querySelector('#setW');
+  const hIn = m.querySelector('#setH');
+  const snap64 = v => Math.max(64, Math.round(v / 64) * 64);
+  const ratioVal = key => {
+    const p = key.split(':');
+    return (+p[0] || 1) / (+p[1] || 1);
+  };
+  // edge 传 1024 / 2048 / 4096：面积预算分别是 1K 的 1 / 2 / 4 倍，边长按 √倍数 缩放后再对齐 64
+  const sizeByPreset = (edge, key) => {
+    const base = SIZE_BASE[key] || SIZE_BASE['1:1'];
+    const s = Math.sqrt(edge / 1024) || 1;
+    return { w: snap64(base[0] * s), h: snap64(base[1] * s) };
+  };
+  // chip 点亮：尺寸正好等于某个「档位 × 比例」时两边都亮；档位始终按当前总像素离哪档预算最近来亮，
+  // 比例要误差 2% 内才算命中，手填的自定义尺寸就不会被误标成某个比例
+  function markSizePreset() {
+    const w = +wIn.value || 0;
+    const h = +hIn.value || 0;
+    const area = w * h;
+    const r = h > 0 ? w / h : 0;
+    const tierChips = [...tierBox.querySelectorAll('.chip')];
+    const ratioChips = [...ratioBox.querySelectorAll('.chip')];
+    let hitTier = null;
+    let hitRatio = null;
+    tierChips.forEach(tb => ratioChips.forEach(rb => {
+      const size = sizeByPreset(+tb.dataset.edge, rb.dataset.ratio);
+      if (size.w === w && size.h === h) { hitTier = tb; hitRatio = rb; }
+    }));
+    // 档位预算 = edge × 1024，即 1K 1.05MP / 2K 2.1MP / 4K 4.2MP
+    const nearTier = area > 0
+      ? tierChips.reduce((a, b) =>
+          Math.abs(Math.log(+b.dataset.edge * 1024 / area)) < Math.abs(Math.log(+a.dataset.edge * 1024 / area)) ? b : a)
+      : tierChips[0];
+    let bestRatio = null;
+    let bestDiff = Infinity;
+    ratioChips.forEach(rb => {
+      const diff = r > 0 ? Math.abs(ratioVal(rb.dataset.ratio) - r) / r : Infinity;
+      if (diff < bestDiff) { bestDiff = diff; bestRatio = rb; }
+    });
+    const ratioOn = hitRatio || (bestDiff <= 0.02 ? bestRatio : null);
+    tierChips.forEach(b => b.classList.toggle('on', b === (hitTier || nearTier)));
+    ratioChips.forEach(b => b.classList.toggle('on', b === ratioOn));
+  }
+  // 点比例时档位取点亮的那个（档位总会亮）；点档位时比例取点亮的，没亮就按当前宽高取最接近的
+  function litRatioKey() {
+    const on = ratioBox.querySelector('.chip.on');
+    if (on) return on.dataset.ratio;
+    const r = (+wIn.value || 1) / (+hIn.value || 1);
+    const chips = [...ratioBox.querySelectorAll('.chip')];
+    return chips.reduce((a, b) =>
+      Math.abs(ratioVal(b.dataset.ratio) - r) < Math.abs(ratioVal(a.dataset.ratio) - r) ? b : a).dataset.ratio;
+  }
+  const applySizePreset = (edge, key) => {
+    const size = sizeByPreset(edge, key);
+    wIn.value = size.w;
+    hIn.value = size.h;
+    markSizePreset();
+  };
+  [...tierBox.querySelectorAll('.chip')].forEach(b => {
+    b.onclick = () => applySizePreset(+b.dataset.edge, litRatioKey());
+  });
+  [...ratioBox.querySelectorAll('.chip')].forEach(b => {
+    b.onclick = () => {
+      const onTier = tierBox.querySelector('.chip.on');
+      applySizePreset(onTier ? +onTier.dataset.edge : 1024, b.dataset.ratio);
+    };
+  });
+  [wIn, hIn].forEach(el => el.addEventListener('input', markSizePreset));
+  markSizePreset();
 
   // 出图后端自检：选了 ComfyUI 但没配全时，后端会静默回退到另一套，
   // 这里提前把原因写在 ComfyUI 页上，免得用户以为切换已经生效（判定与后端 pick_image_backend 对齐）
@@ -3373,14 +3465,13 @@ function openSettings() {
       put('#setCfg', d.cfg);
       put('#setSampler', d.sampler);
       put('#setScheduler', d.scheduler);
-      put('#setW', d.width);
-      put('#setH', d.height);
+      // 宽高不跟着工作流走：档位 / 比例算出来的值才是出图要用的，载入只换模板
       const filled = [d.ckpt && '模型', d.steps !== undefined && '步数', d.cfg !== undefined && 'CFG',
-        d.sampler && '采样器', d.scheduler && '调度器',
-        (d.width && d.height) && '宽高'].filter(Boolean).join(' / ');
+        d.sampler && '采样器', d.scheduler && '调度器'].filter(Boolean).join(' / ');
       const bound = (res.bound || []).join(' / ');
       wfNote.textContent = `已载入 ${res.nodes} 个节点` + (bound ? `，占位符：${bound}` : '，没有自动绑定占位符')
         + (filled ? `；表单已按工作流填好：${filled}` : '')
+        + ((d.width && d.height) ? `；工作流自带 ${d.width}×${d.height} 未覆盖，出图仍用上面的档位 / 比例` : '')
         + ((res.warnings || []).length ? '。' + res.warnings.join('；') : '');
       toast('模板已载入，点「保存」生效', 'ok');
     } catch (err) {
