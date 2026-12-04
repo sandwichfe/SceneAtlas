@@ -892,6 +892,71 @@ mark.hl.on::before { color: #fff; }
 }
 .pl-last-acts { display: flex; justify-content: flex-end; gap: 4px; }
 
+/* 出图中的占位卡：按本次所选宽高比先占住位置，转圈 + 扫光 + 记时，
+   出完在原位换成真图，页面不会等出图了才「跳」出一张图 */
+.pl-skel {
+  position: relative; overflow: hidden; margin: 0 auto;
+  width: 100%; max-width: calc(420px * var(--pl-ratio, 1.7778));
+  aspect-ratio: var(--pl-ratio, 1.7778);
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel);
+}
+.pl-skel-sweep {
+  position: absolute; inset: 0;
+  background: linear-gradient(100deg, transparent 15%, rgba(255, 255, 255, .66) 50%, transparent 85%);
+  transform: translateX(-100%);
+  animation: plSweep 1.8s cubic-bezier(.45, 0, .25, 1) infinite;
+}
+@keyframes plSweep { to { transform: translateX(100%); } }
+.pl-skel-core {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 9px; padding: 16px; text-align: center;
+}
+.pl-ring {
+  width: 26px; height: 26px; border-radius: 50%;
+  border: 2px solid var(--line-2); border-top-color: var(--accent);
+  animation: plSpin .85s linear infinite;
+}
+@keyframes plSpin { to { transform: rotate(360deg); } }
+.pl-skel-stage { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.pl-skel-hint { font-size: 11px; color: var(--muted); line-height: 1.6; }
+.pl-skel-time { font-variant-numeric: tabular-nums; }
+.pl-fail {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 5px;
+  padding: 10px 11px; border: 1px solid var(--line); border-left: 2px solid var(--danger);
+  border-radius: 8px; background: #fdf3f2; color: #7d2b25; font-size: 12px; line-height: 1.6;
+}
+.pl-fail b { font-size: 12.5px; }
+/* 手机上竖向比例别拉太高，按比例缩窄就行（正方形约等于满宽） */
+@media (max-width: 720px) {
+  .pl-skel { max-width: calc(320px * var(--pl-ratio, 1.7778)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pl-skel-sweep, .pl-ring { animation: none; }
+  .pl-skel-sweep { opacity: .35; transform: none; }
+}
+
+/* ---------- 自定义出图：整窗固定一块画布 ---------- */
+/* 切「出图 / 出图历史」时只换里面的内容：弹窗高度、tab 条位置都不动，
+   两页各自在框内滚动，不再出现「切一下窗口就长高/缩矮」的割裂感 */
+.modal.pl-modal { max-width: 760px; height: min(100%, 780px); }
+.modal.pl-modal .modal-body { overflow: hidden; gap: 10px; }
+.modal.pl-modal .set-pane { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+/* 框不够高时让整页滚，别把里面的输入框/图片压扁 */
+.modal.pl-modal .set-pane > * { flex: 0 0 auto; }
+.modal.pl-modal .pl-last-img, .modal.pl-modal .pl-skel { flex: 0 0 auto; }
+/* 出图页：提示词框吃掉剩余高度，写长串不用手动拖；没图时也不会留一大块空 */
+.modal.pl-modal .set-pane[data-pane="make"] .pl-direct {
+  flex: 1 1 auto; min-height: 116px; align-items: stretch;
+}
+.modal.pl-modal .pl-direct textarea { min-height: 0; resize: none; }
+.modal.pl-modal .pl-direct .btn { align-self: flex-end; }
+/* 框内看结果，图和占位都比整页时收一档 */
+.modal.pl-modal .pl-last-img { max-height: 300px; }
+.modal.pl-modal .pl-skel { max-width: calc(300px * var(--pl-ratio, 1.7778)); }
+/* 历史页自己滚，加载更多跟着列表走 */
+.modal.pl-modal .pl-hist { min-height: 0; }
+
 /* ---------- responsive ---------- */
 @media (max-width: 1240px) {
   .layout { grid-template-columns: 206px minmax(0, 1fr) 0; }

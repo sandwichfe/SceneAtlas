@@ -2831,7 +2831,7 @@ function openPromptLab() {
     </div>
   `, [
     { text: '关闭', act: closeModal },
-  ]);
+  ], 'pl-modal');
 
   const promptBox = m.querySelector('#plPrompt');
   const genBtn = m.querySelector('#plGen');
@@ -2893,7 +2893,58 @@ function openPromptLab() {
 
   // 本次出图：结果直接铺在提示词上面，不用再去历史里翻；点击看大图
   let lastId = '';
+  let busyTick = null;
+  function stopBusyTick() {
+    if (busyTick) { clearInterval(busyTick); busyTick = null; }
+  }
+  // 出图中的占位卡：按本次所选宽高先把位置占住（转圈 + 扫光 + 记时），
+  // 出完直接在同一块位置换成真图，不会等出图了页面才「跳」出一张图
+  function paintBusy(o) {
+    const w = +o.width > 0 ? +o.width : 1024;
+    const h = +o.height > 0 ? +o.height : 576;
+    lastId = '';
+    stopBusyTick();
+    lastBox.classList.remove('hidden');
+    lastBox.innerHTML = `
+      <div class="pl-last-head"><span>本次出图</span>
+        <span class="pl-hist-meta">${w} × ${h}</span></div>
+      <div class="pl-skel" style="--pl-ratio:${(w / h).toFixed(4)};">
+        <div class="pl-skel-sweep"></div>
+        <div class="pl-skel-core">
+          <span class="pl-ring"></span>
+          <b class="pl-skel-stage">排队中…</b>
+          <span class="pl-skel-hint">生成中 · <span class="pl-skel-time">0s</span></span>
+        </div>
+      </div>`;
+    const t0 = Date.now();
+    busyTick = setInterval(() => {
+      const box = lastBox.querySelector('.pl-skel-time');
+      if (!box) { stopBusyTick(); return; }   // 卡被换掉了，定时器自己收掉
+      box.textContent = Math.round((Date.now() - t0) / 1000) + 's';
+    }, 500);
+  }
+  function setBusyStage(txt) {
+    const box = lastBox.querySelector('.pl-skel-stage');
+    if (box && txt) box.textContent = txt;
+  }
+  // 没出成也别把占位卡直接抽走：原地写清原因，顺手给个重试
+  function paintFailed(msg) {
+    stopBusyTick();
+    lastId = '';
+    lastBox.classList.remove('hidden');
+    lastBox.innerHTML = `
+      <div class="pl-last-head"><span>本次出图</span>
+        <span class="pl-hist-meta">没有出成</span></div>
+      <div class="pl-fail">
+        <b>出图失败</b>
+        <span>${esc(msg || '未知原因')}</span>
+        <button class="mini-btn" data-retry>重试</button>
+      </div>`;
+    const retry = lastBox.querySelector('[data-retry]');
+    if (retry) retry.onclick = () => genBtn.click();
+  }
   function paintLast(im) {
+    stopBusyTick();
     lastId = im ? im.id : '';
     if (!im) {
       lastBox.classList.add('hidden');
@@ -3013,13 +3064,19 @@ function openPromptLab() {
     const old = btn.textContent;
     btn.disabled = true;
     btn.textContent = '出图中…';
+    paintBusy(opts || {});                              // 一点就把占位卡铺出来
+    lastBox.scrollIntoView({ block: 'nearest' });
     try {
       const job = await API.customGenerate({ prompt, seed: null, opts });
       // 出图过程同样贴到右下角日志面板
       const log = watchExtractLog(job.id, '出图 · 自定义');
       let done;
       try {
-        done = await API.waitJob(job.id, j => { btn.textContent = j.stage || '出图中…'; });
+        done = await API.waitJob(job.id, j => {
+          const stage = j.stage || '出图中…';
+          btn.textContent = stage;
+          setBusyStage(stage);                          // 占位卡上的文案跟着进度走
+        });
       } finally {
         await log.stop();
       }
@@ -3030,8 +3087,10 @@ function openPromptLab() {
       lastBox.scrollIntoView({ block: 'start' });   // 结果卡在顶部，出完直接滚过去看
       toast('已生成，存入出图历史', 'ok');
     } catch (e) {
+      paintFailed(e.message);
       toast(e.message, 'err');
     } finally {
+      stopBusyTick();
       btn.disabled = false;
       btn.textContent = old;
     }
@@ -3316,9 +3375,10 @@ function openSettings() {
       <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm" id="btnWfSave" style="white-space:nowrap;">存为模板</button></div>
     </div>
     <div class="mrow">
-      <div class="mfield"><label>已存的模板 · 选中后点「载入为当前」即生效</label><select id="setWfLib"><option value="">（还没有模板）</option></select></div>
-      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm primary" id="btnWfLibLoad" style="white-space:nowrap;">载入为当前</button></div>
-      <div class="mfield" style="flex:0 0 104px;"><label>&nbsp;</label><button class="btn sm ghost" id="btnWfLibDel" style="white-space:nowrap;">删除</button></div>
+      <div class="mfield"><label>已存的模板 · 可「查看 / 编辑」内容，选中后点「载入为当前」即生效</label><select id="setWfLib"><option value="">（还没有模板）</option></select></div>
+      <div class="mfield" style="flex:0 0 100px;"><label>&nbsp;</label><button class="btn sm ghost" id="btnWfLibView" style="white-space:nowrap;">查看 / 编辑</button></div>
+      <div class="mfield" style="flex:0 0 100px;"><label>&nbsp;</label><button class="btn sm primary" id="btnWfLibLoad" style="white-space:nowrap;">载入为当前</button></div>
+      <div class="mfield" style="flex:0 0 92px;"><label>&nbsp;</label><button class="btn sm ghost" id="btnWfLibDel" style="white-space:nowrap;">删除</button></div>
     </div>
     <div class="note" id="wfNote"></div>
 
@@ -3658,6 +3718,7 @@ function openSettings() {
   const wfArea = m.querySelector('#setWf');
   const btnLibLoad = m.querySelector('#btnWfLibLoad');
   const btnLibDel = m.querySelector('#btnWfLibDel');
+  const btnLibView = m.querySelector('#btnWfLibView');
   // 一条模板 = {workflow, defaults}；早期只存了 JSON 字符串，这里统一成新结构再取
   function wfOf(entry) {
     return typeof entry === 'string' ? { workflow: entry, defaults: {} } : (entry || {});
@@ -3697,6 +3758,7 @@ function openSettings() {
       names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
     const want = (pick && wfLib[pick]) ? pick : pickDefaultLib();
     if (want) wfLibSel.value = want;
+    btnLibView.disabled = !names.length;
     btnLibLoad.disabled = !names.length;
     btnLibDel.disabled = !names.length;
     wfLibHint();
@@ -3833,6 +3895,90 @@ function openSettings() {
       btn.disabled = false;
       btn.textContent = '载入为当前';
     }
+  };
+  // 查看 / 编辑：把模板库里这份内容整份摊在弹窗里，改完直接写回模板库并落盘
+  btnLibView.onclick = () => {
+    const name = wfLibSel.value;
+    if (!name || !wfLib[name]) { toast('先选一份模板', 'err'); return; }
+    const entry = wfOf(wfLib[name]);
+    const oldText = typeof entry.workflow === 'string'
+      ? entry.workflow : JSON.stringify(entry.workflow || {}, null, 2);
+    const d = entry.defaults || {};
+    const isCur = (oldText || '').trim() === (wfArea.value || '').trim();
+    // 节点数只是给个直观量级，解析失败就按 0 显示，真正的校验留给「保存模板」
+    let nodes = 0;
+    try { nodes = Object.keys(JSON.parse(oldText)).length; } catch (e) { nodes = 0; }
+    const box = openModal(`模板 · ${name}`, `
+      <div class="note">这是模板库里存的 ComfyUI <b>API 格式</b> JSON，可以直接改。占位符 <code>{{prompt}}</code> <code>{{negative}}</code> <code>{{seed}}</code> <code>{{steps}}</code> <code>{{cfg}}</code> <code>{{width}}</code> <code>{{height}}</code> <code>{{ckpt}}</code> <code>{{prefix}}</code> <code>{{ref_image}}</code> 由出图时按值替换。<br>点「保存模板」只写模板库（<b>立刻落盘</b>），不会动「当前生效的模板」；要让它生效还得回上一层点「载入为当前」。</div>
+      <div class="mrow">
+        <div class="mfield"><label>模板名 · 改名会顶替同名模板</label><input id="wfEditName" value="${esc(name)}"></div>
+        <div class="mfield"><label>模型 · 留空则沿用设置</label><input id="wfEditCkpt" value="${esc(d.ckpt || '')}" placeholder="sd_xl_base_1.0.safetensors"></div>
+      </div>
+      <div class="mrow">
+        <div class="mfield"><label>步数</label><input id="wfEditSteps" type="number" value="${d.steps == null ? '' : esc(d.steps)}"></div>
+        <div class="mfield"><label>CFG</label><input id="wfEditCfg" type="number" step="0.5" value="${d.cfg == null ? '' : esc(d.cfg)}"></div>
+        <div class="mfield"><label>采样器</label><input id="wfEditSampler" value="${esc(d.sampler || '')}"></div>
+        <div class="mfield"><label>调度器</label><input id="wfEditScheduler" value="${esc(d.scheduler || '')}"></div>
+      </div>
+      <div class="mfield">
+        <label>工作流 JSON · ${nodes} 个节点</label>
+        <textarea id="wfEditBody" rows="16" style="font-size:11px;">${esc(oldText)}</textarea>
+      </div>
+      <button class="mini-btn" id="wfEditFmt" style="align-self:flex-start;">格式化 / 校验 JSON</button>
+      <div class="note${isCur ? ' warn' : ''}" id="wfEditNote">${isCur ? '这份正是「当前生效的模板」；保存后点「载入为当前」可把改动同步生效。' : ''}</div>
+    `, [
+      { text: '取消', act: closeModal },
+      { text: '保存模板', primary: true, act: async (bx) => {
+        const note = bx.querySelector('#wfEditNote');
+        const say = (txt) => { note.textContent = txt; note.classList.remove('hidden'); };
+        let parsed;
+        try {
+          parsed = JSON.parse(bx.querySelector('#wfEditBody').value);
+        } catch (err) {
+          say('JSON 不合法，未保存：' + err.message);
+          toast('模板 JSON 不合法，未保存', 'err');
+          return;
+        }
+        const newName = bx.querySelector('#wfEditName').value.trim();
+        if (!newName) { say('模板名不能为空'); toast('模板名不能为空', 'err'); return; }
+        if (newName !== name && wfLib[newName] && !confirm(`模板库里已经有「${newName}」，覆盖它？`)) return;
+        // 数字框留空就存空串，出图时那些占位符照旧按全局设置填
+        const num = v => (v === '' || isNaN(+v)) ? '' : +v;
+        wfLib[newName] = {
+          workflow: JSON.stringify(parsed, null, 2),
+          defaults: {
+            ckpt: bx.querySelector('#wfEditCkpt').value.trim(),
+            steps: num(bx.querySelector('#wfEditSteps').value.trim()),
+            cfg: num(bx.querySelector('#wfEditCfg').value.trim()),
+            sampler: bx.querySelector('#wfEditSampler').value.trim(),
+            scheduler: bx.querySelector('#wfEditScheduler').value.trim(),
+          },
+        };
+        if (newName !== name) delete wfLib[name];
+        // 改的正好是当前生效那份：顺手同步到下面的模板框，免得库和生效值是两份不同的内容
+        if (isCur) {
+          wfArea.value = wfLib[newName].workflow;
+          s.image.workflow = wfLib[newName].workflow;
+          updateComfyWarn();
+        }
+        await saveWfLib(newName);
+        closeModal();
+        setWfNote(`模板「${newName}」已更新${isCur ? '，并已同步为当前生效的模板' : ''}；点「载入为当前」可让它生效。`);
+        toast(`已保存模板：${newName}`, 'ok');
+      } },
+    ], 'wide');
+    box.querySelector('#wfEditFmt').onclick = () => {
+      const ta = box.querySelector('#wfEditBody');
+      const note = box.querySelector('#wfEditNote');
+      try {
+        const p = JSON.parse(ta.value);
+        ta.value = JSON.stringify(p, null, 2);
+        note.textContent = `JSON 合法，共 ${Object.keys(p).length} 个节点；保存时会再校验一次。`;
+      } catch (err) {
+        note.textContent = 'JSON 不合法：' + err.message;
+      }
+      note.classList.remove('hidden');
+    };
   };
   btnLibDel.onclick = async () => {
     const name = wfLibSel.value;
