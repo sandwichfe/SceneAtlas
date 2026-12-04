@@ -3939,6 +3939,13 @@ function openSettings() {
           toast('模板 JSON 不合法，未保存', 'err');
           return;
         }
+        // 没有提示词占位符的模板出图能跑通，但写进去的词根本不会进 ComfyUI，
+        // 事后只能靠看图猜，所以存之前先把这话说清楚
+        const flat = JSON.stringify(parsed);
+        if (flat.indexOf('{{prompt}}') < 0 && flat.indexOf('{{positive}}') < 0) {
+          say('注意：模板里没有 {{prompt}} 占位符，出图时提示词不会送进 ComfyUI。');
+          if (!confirm('这份模板里没有 {{prompt}} 占位符，出图时写的提示词不会送进 ComfyUI。\n\n仍然保存吗？')) return;
+        }
         const newName = bx.querySelector('#wfEditName').value.trim();
         if (!newName) { say('模板名不能为空'); toast('模板名不能为空', 'err'); return; }
         if (newName !== name && wfLib[newName] && !confirm(`模板库里已经有「${newName}」，覆盖它？`)) return;

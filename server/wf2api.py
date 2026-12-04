@@ -11,6 +11,7 @@ ComfyUI 里「保存」下来的 workflow 是画布格式，而提交任务要�
 
 只支持平面图；带子图（definitions）的工作流会明确报错。
 """
+import json
 import math
 import re
 
@@ -303,6 +304,41 @@ class _Converter:
         scale = math.sqrt(mp * 1024 * 1024 / (wr * hr))
         return (round(wr * scale / mult) * mult, round(hr * scale / mult) * mult)
 
+    @staticmethod
+    def _new_node_id(prompt):
+        """给复制出来的节点挑个没被占用的 id（沿用数字 id，挑最大的 +1）。"""
+        nums = [int(k) for k in prompt if str(k).isdigit()]
+        return str((max(nums) + 1) if nums else 1)
+
+    @staticmethod
+    def _rewire(prompt, start, target_id, new_id, slot=0):
+        """从采样器的某个输入出发，把链路上第一个直接引用 target_id 的输入改指 new_id。
+
+        例：negative=[209,0]，209 的 conditioning=[215,0] → 把 209 的 conditioning 改到副本上。
+        已经改过的链路再走一次会找不到引用，直接返回 False，不算错。
+        """
+        cur = start
+        seen = set()
+        while isinstance(cur, list) and len(cur) == 2:
+            nid = str(cur[0])
+            if nid in seen:
+                return False
+            seen.add(nid)
+            node = prompt.get(nid)
+            if not node:
+                return False
+            nxt = None
+            for k, v in (node.get('inputs') or {}).items():
+                if not isinstance(v, list) or len(v) != 2:
+                    continue
+                if str(v[0]) == str(target_id) and int(v[1] or 0) == int(slot or 0):
+                    node['inputs'][k] = [new_id, slot]
+                    return True
+                if nxt is None:
+                    nxt = v
+            cur = nxt
+        return False
+
     def bind_placeholders(self, prompt):
         """把模型 / 采样参数 / 种子 / 正负提示词 / 分辨率换成模板占位符。
 
@@ -376,19 +412,46 @@ class _Converter:
                 bound.append('采样参数')
 
         # 正负提示词：每个启用的采样器都往上找 CLIPTextEncode
+        #
+        # 正负两条链可能指到同一个文本框（负向只是外面套了个 ConditioningZeroOut），
+        # 那种工作流里一个节点只能存一段词：先到先得，后到的那一侧复制一个同名节点，
+        # 再把这一侧的连线改到副本上 —— 否则后绑的一方会把前一方的占位符直接覆盖掉，
+        # 结果正负两句变成同一句，出图看着「提示词没生效」。
+        claimed = {}   # 文本节点 id -> 已经绑上去的占位符
+        splits = {}    # (原文本节点 id, 占位符) -> 复制出来的节点 id
         for nid, _node in order:
             for key, ph in (('positive', '{{prompt}}'), ('negative', '{{negative}}')):
                 src = prompt[str(nid)]['inputs'].get(key)
                 if not isinstance(src, list):
                     continue
                 for cand in self._trace(src, 'CONDITIONING'):
-                    ent = prompt.get(str(cand['id']))
+                    cid = str(cand['id'])
+                    ent = prompt.get(cid)
                     if not ent:
                         continue
-                    if 'text' in ent['inputs'] and ent['class_type'].startswith('CLIPTextEncode'):
+                    if 'text' not in ent['inputs'] or not ent['class_type'].startswith('CLIPTextEncode'):
+                        continue
+                    got = claimed.get(cid)
+                    if got == ph:
+                        break                      # 同一个采样器链上重复走一次，跳过
+                    if got is None:
                         ent['inputs']['text'] = ph
-                        bound.append('正向提示词' if key == 'positive' else '负向提示词')
-                        break
+                        claimed[cid] = ph
+                    else:
+                        new_id = splits.get((cid, ph))
+                        if new_id is None:
+                            new_id = self._new_node_id(prompt)
+                            copy = json.loads(json.dumps(ent))
+                            copy['inputs']['text'] = ph
+                            prompt[new_id] = copy
+                            splits[(cid, ph)] = new_id
+                            self.warnings.append(
+                                '正向和负向原本共用文本框 #%s，已复制一份 #%s 单独放%s'
+                                % (cid, new_id, '负向提示词' if key == 'negative' else '正向提示词'))
+                        self._rewire(prompt, src, cid, new_id)
+                        claimed[new_id] = ph
+                    bound.append('正向提示词' if key == 'positive' else '负向提示词')
+                    break
 
         for nid, node in active:
             if node.get('type') not in SIZE_NODE_TYPES:

@@ -372,8 +372,28 @@ def _esc(v):
 # 模板里被当成字符串塞进来的数字：转成 JSON 数字再提交（编译一次，别在每层递归里重编）
 _NUM = re.compile(r'-?\d+(\.\d+)?')
 
+# 模板占位符 {{名字}}。只认变量表里那几个，剩下的当场报错——
+# 不认识的占位符会被原样提交给 ComfyUI（比如把提示词框写成 {{positive}}，
+# 模型实际收到的正向词就是字符串 "{{positive}}"），出图看着「提示词没生效」，很难查。
+_PH = re.compile(r'\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}')
+
+
+def unknown_placeholders(tpl: str, vars_: dict) -> list:
+    """模板里出现、但变量表填不上的占位符名字（去重后按出现顺序）。"""
+    out = []
+    for name in _PH.findall(tpl or ''):
+        if name not in vars_ and name not in out:
+            out.append(name)
+    return out
+
 
 def build_workflow(tpl: str, vars_: dict) -> dict:
+    unknown = unknown_placeholders(tpl, vars_)
+    if unknown:
+        raise ComfyError('工作流模板里有认不出的占位符：%s。可用的只有 %s；'
+                         '正向提示词要写成 {{prompt}}，改好再出图。'
+                         % ('、'.join('{{%s}}' % u for u in unknown),
+                            '、'.join('{{%s}}' % k for k in vars_)))
     s = tpl
     for k, v in vars_.items():
         # 对应 JS 的 str.split('{{k}}').join(value)

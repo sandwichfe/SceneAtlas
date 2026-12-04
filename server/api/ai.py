@@ -237,6 +237,18 @@ async def comfy_workflows(url: str = None, headers: str = None):
     return {'ok': True, 'items': items}
 
 
+def _prompt_slot_warnings(text):
+    """模板里没有提示词占位符时给出的提醒，拉工作流时就该让人看到。
+
+    API 格式的工作流不经转换，正向前提框里是什么就提交什么；
+    一旦那里没有 {{prompt}}，出图时写的提示词根本不会进 ComfyUI。
+    """
+    if '{{prompt}}' in (text or '') or '{{positive}}' in (text or ''):
+        return []
+    return ['这份工作流里没有提示词占位符（{{prompt}}），'
+            '出图时写的提示词不会送进 ComfyUI，出图前请把正向前提的文本框改成 {{prompt}}']
+
+
 @router.post('/api/comfy/workflow')
 async def comfy_pull_workflow(req: Request):
     """拉一份工作流并转成 API 格式；画布格式会顺手把关键参数换成占位符。"""
@@ -251,10 +263,11 @@ async def comfy_pull_workflow(req: Request):
     except Exception as e:
         raise HTTPException(400, comfy.friendly_net_error(e, u))
 
-    # 已经是 API 格式就原样用
+    # 已经是 API 格式就原样用（没经过转换，也就没有自动绑占位符，这里补一句提醒）
     if wf2api.looks_like_api(graph):
-        return {'ok': True, 'workflow': json.dumps(graph, ensure_ascii=False, indent=2),
-                'nodes': len(graph), 'bound': [], 'warnings': []}
+        text = json.dumps(graph, ensure_ascii=False, indent=2)
+        return {'ok': True, 'workflow': text,
+                'nodes': len(graph), 'bound': [], 'warnings': _prompt_slot_warnings(text)}
 
     try:
         info = await comfy.object_info(u, headers=h)
@@ -266,6 +279,7 @@ async def comfy_pull_workflow(req: Request):
         raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(400, '转换失败：%s' % e)
-    return {'ok': True, 'workflow': json.dumps(res['prompt'], ensure_ascii=False, indent=2),
+    text = json.dumps(res['prompt'], ensure_ascii=False, indent=2)
+    return {'ok': True, 'workflow': text,
             'nodes': res['nodes'], 'bound': res['bound'], 'defaults': res['defaults'],
-            'warnings': res['warnings']}
+            'warnings': res['warnings'] + _prompt_slot_warnings(text)}

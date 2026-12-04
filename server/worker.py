@@ -116,6 +116,12 @@ async def run_job(job):
         note('工作流：%s' % (('本次任务自带（%d 字符）' % len(jopts.get('workflow') or ''))
                             if jopts.get('workflow') else '设置里的当前模板'))
         note('任务 %s · %d 字提示词' % (jid, len(job['prompt'] or '')))
+        # 模板里没有提示词占位符时先说清楚：不然提示词根本进不了 ComfyUI，
+        # 出图正常返回但画面和写的词无关，事后只能靠猜
+        if (backend == 'comfyui'
+                and '{{prompt}}' not in (img_cfg.get('workflow') or '')
+                and '{{positive}}' not in (img_cfg.get('workflow') or '')):
+            note('注意：这份模板没有 {{prompt}} 占位符，这次的提示词不会被送进 ComfyUI')
 
         ref_name = ''
         has_ref_slot = '{{ref_image}}' in (img_cfg.get('workflow') or '')
@@ -144,6 +150,9 @@ async def run_job(job):
                 raise comfy.ComfyError('还没选模型：设置 → Checkpoint / UNET 里选一个再出图')
             wf = comfy.build_workflow(tpl, {
                 'prompt': job['prompt'],
+                # 有些工作流把正向词框写成 {{positive}}（导出时的手写约定），一起认，
+                # 否则 ComfyUI 收到的正向词就是字面量 "{{positive}}"，看着像提示词没传过去
+                'positive': job['prompt'],
                 'negative': img_cfg.get('negative') or '',
                 'seed': seed_used,
                 'steps': img_cfg.get('steps', 28),
