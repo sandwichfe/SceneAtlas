@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>场景绘卷</title>
-<link rel="stylesheet" href="assets/app.css?v=28">
+<link rel="stylesheet" href="assets/app.css?v=30">
 </head>
 <body>
 
@@ -47,6 +47,11 @@
     <div class="side-head">
       <span>章节</span>
       <span id="chapterStats" class="stat"></span>
+    </div>
+    <div id="sideFilter" class="side-filter">
+      <button data-f="all" class="on" title="显示全部章节">全部</button>
+      <button data-f="scenes" title="只看抽过分镜的章节">有分镜</button>
+      <button data-f="snips" title="只看出过配图的章节">有配图</button>
     </div>
     <div id="sidebarEmpty" class="side-empty">
       <p>还没有内容</p>
@@ -169,7 +174,7 @@
 
 <script src="assets/store.js?v=7"></script>
 <script src="assets/split.js?v=3"></script>
-<script src="assets/api.js?v=11"></script>
-<script src="assets/app.js?v=33"></script>
+<script src="assets/api.js?v=13"></script>
+<script src="assets/app.js?v=37"></script>
 </body>
 </html>

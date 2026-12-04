@@ -442,6 +442,43 @@ def list_chapters(with_content=True):
     return out
 
 
+def chapter_stats(filter=None):
+    """章节侧栏用的按章统计：场数、已出图的分镜数、选段配图处数与张数。
+
+    一次 GROUP BY 拿全本，别让前端为了几个数字去拉整本选段（选段带着正文，很重）。
+    filter='scenes' / 'snips' 时只返回命中的章节：筛不筛是业务判断，留在服务端做，
+    前端拿到的就是最终列表，不自己再按条件过滤。
+    """
+    bid = current_book_id()
+    with conn() as c:
+        scenes = c.execute(
+            "SELECT chapter_id, COUNT(*) AS n, "
+            "SUM(CASE WHEN latest_image_id IS NOT NULL AND latest_image_id<>'' THEN 1 ELSE 0 END) AS n_img "
+            "FROM scenes WHERE book_id=? GROUP BY chapter_id", (bid,)).fetchall()
+        snips = c.execute(
+            "SELECT chapter_id, COUNT(*) AS n, "
+            "SUM(CASE WHEN latest_image_id IS NOT NULL AND latest_image_id<>'' THEN 1 ELSE 0 END) AS n_img, "
+            "COALESCE(SUM(image_count), 0) AS n_pics "
+            "FROM snips WHERE book_id=? GROUP BY chapter_id", (bid,)).fetchall()
+    out = {}
+    for r in scenes:
+        out[r['chapter_id']] = {
+            'chapterId': r['chapter_id'], 'scenes': r['n'], 'images': r['n_img'] or 0,
+            'snips': 0, 'snipImages': 0, 'snipPics': 0,
+        }
+    for r in snips:
+        d = out.setdefault(r['chapter_id'], {
+            'chapterId': r['chapter_id'], 'scenes': 0, 'images': 0,
+        })
+        d.update({'snips': r['n'], 'snipImages': r['n_img'] or 0, 'snipPics': r['n_pics'] or 0})
+    rows = list(out.values())
+    if filter == 'scenes':
+        rows = [r for r in rows if r['scenes'] > 0]
+    elif filter == 'snips':
+        rows = [r for r in rows if r['snipImages'] > 0]
+    return rows
+
+
 def replace_chapters(items):
     """导入：只替换当前这本书的章节，连带清掉它的场景与图片（角色库保留）。"""
     bid = current_book_id()

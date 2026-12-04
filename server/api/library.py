@@ -77,6 +77,16 @@ def chapters_clear():
     return {'ok': True}
 
 
+# 注意：这条要注册在 /api/chapters/{cid} 之前，否则会被当成 cid='stats'
+@router.get('/api/chapters/stats')
+def chapters_stats(filter: str = None):
+    """章节侧栏的按章统计：场数 / 已出图分镜数 / 选段配图处数与张数。
+
+    filter=scenes 只返回抽过分镜的章，filter=snips 只返回出过配图的章。
+    """
+    return db.chapter_stats(filter=filter)
+
+
 @router.get('/api/chapters/{cid}')
 def chapter_get(cid: str):
     """单章详情（含正文）：右侧原文面板按需拉取用。"""

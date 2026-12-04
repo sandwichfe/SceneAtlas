@@ -14,6 +14,7 @@ const APP = {
   boardChId: null, // 右侧上一次渲染的是哪一章：换章时把滚动条拉回顶部
   curScene: null,
   snips: [],       // 当前章节的「原文选段配图」，和分镜 scenes 是两套
+  chapterStats: new Map(), // chapterId -> {scenes, images, snips, snipImages, snipPics}：后端按章汇总
   findTarget: null, // 从搜索结果跳转后，正文里要标亮并滚到的关键词与位置
   urlCache: new Map(),
   latestImg: new Map(),
@@ -109,6 +110,8 @@ async function loadBookData() {
   APP.view = null;     // 换书 / 换内容后回到默认展示
   APP.boardChId = null;   // 下次渲染必定算换章，滚动位置跟着回顶
   APP.scenes = await Store.all('scenes');
+  APP.chapterStats = new Map();   // 章节统计跟着书走：换书先清空，接口回来再重绘侧栏
+  refreshChapterStats();          // 不 await：统计晚一点到，别拖慢首屏
   APP.curChapter = APP.chapters[0] || null;
   restoreChapter();
   APP.curScene = null;
@@ -229,35 +232,100 @@ let sideScrollLock = false;                              // 重建 / 补页期�
 /* 单个章节条目：重建和补页共用同一份模板 */
 function chapterItem(ch) {
   const ss = scenesOf(ch.id);
-  const withImg = ss.filter(s => s.latestImageId).length;
+  const st = APP.chapterStats.get(ch.id);
+  // 统计走后端接口；接口还没回来（或后端没升级）时按本地场景兜个底
+  const nScenes = st ? st.scenes : ss.length;
+  const nImgs = st ? st.images : ss.filter(s => s.latestImageId).length;
+  const nSnips = st ? st.snipImages || 0 : 0;
   const li = el('li', APP.curChapter && APP.curChapter.id === ch.id ? 'active' : '');
   li.innerHTML = `
     <span class="ci-title">${esc(ch.title)}</span>
     <span class="ci-meta">
       <span>${ch.words} 字</span>
-      ${ss.length ? `<span>${ss.length} 场</span>` : ''}
-      ${withImg ? `<span class="done">${withImg} 图</span>` : ''}
+      ${nScenes ? `<span>${nScenes} 场</span>` : ''}
+      ${nImgs ? `<span class="done">${nImgs} 图</span>` : ''}
+      ${nSnips ? `<span class="snip" title="原文选段配图 ${nSnips} 处 · 共 ${st.snipPics || 0} 张">${nSnips} 配图</span>` : ''}
     </span>`;
   li.onclick = () => gotoChapter(ch);
   return li;
 }
 
+/* ---- 章节统计（场 / 已出图分镜 / 配图）----
+   走后端 /api/chapters/stats：一次 GROUP BY 拿全本按章汇总，前端不再为几个数字
+   去拉整本选段（选段带正文）。出图、抽场景、配图变动后重新拉一次，量很小。
+   带 filter 时服务端只返回命中的章，前端拿到的就是最终列表。 */
+let statsSeq = 0;    // 连点切书 / 连点筛选时丢弃过期回包
+let statsRev = 0;    // 统计每变一次加一，侧栏列表缓存靠它失效
+async function refreshChapterStats() {
+  const seq = ++statsSeq;
+  try {
+    const rows = await API.chapterStats(sideFilter);
+    if (seq !== statsSeq) return true;
+    const map = new Map();
+    (rows || []).forEach(r => { if (r && r.chapterId) map.set(r.chapterId, r); });
+    APP.chapterStats = map;
+    statsRev++;
+    renderSidebar();
+    return true;
+  } catch (e) {
+    /* 后端没重启（还没这个接口）就先不更新，条目里的场/图走本地兜底 */
+    return false;
+  }
+}
+
+/* ---- 章节列表筛选：全部 / 有分镜 / 有配图 ----
+   只影响侧栏这一列，不动当前章和右侧内容。判定在后端（服务端只回命中的章），
+   这里只负责把命中的章按原书顺序铺出来，结果带缓存，重绘不做重复映射。 */
+let sideFilter = 'all';
+let sideCache = { filter: 'all', chapters: null, chLen: -1, rev: -1, list: null };
+
+function sideChapters() {
+  if (sideFilter === 'all') return APP.chapters;
+  const c = sideCache;
+  // 命中集合来自接口，接口回一次 statsRev 就变一次；换书 / 章节数变化同样要重算
+  if (c.filter === sideFilter && c.rev === statsRev
+    && c.chapters === APP.chapters && c.chLen === APP.chapters.length) return c.list;
+  const list = APP.chapters.filter(ch => APP.chapterStats.has(ch.id));
+  sideCache = { filter: sideFilter, chapters: APP.chapters, chLen: APP.chapters.length, rev: statsRev, list };
+  return list;
+}
+
+function markFilterButtons() {
+  $$('#sideFilter button').forEach(b => b.classList.toggle('on', b.dataset.f === sideFilter));
+}
+
+/* 切筛选 = 重新问一次后端要列表：请求在路上时旧列表先留着，不闪空 */
+function setSideFilter(f) {
+  if (sideFilter === f) return;
+  const prev = sideFilter;
+  sideFilter = f;
+  markFilterButtons();
+  refreshChapterStats().then(ok => {
+    if (ok) return;
+    sideFilter = prev;   // 后端没这个接口就别把按钮骗在那儿
+    markFilterButtons();
+    renderSidebar();
+    toast('筛选没取到，后端需要重启一次', 'err');
+  });
+}
+
 /* 把窗口挪到包含 idx 的那一页；目标已在窗口里就不动，
    免得用户往上翻了几页后再点其中一条，列表被收回成单页 */
-function sideWindowTo(idx) {
-  if (sideWin.src === APP.chapters && idx >= sideWin.start && idx < sideWin.end) return;
-  const len = APP.chapters.length;
+function sideWindowTo(list, idx) {
+  if (sideWin.src === list && idx >= sideWin.start && idx < sideWin.end) return;
+  const len = list.length;
   const start = Math.max(0, Math.min(Math.floor(idx / SIDE_PAGE) * SIDE_PAGE, Math.max(0, len - SIDE_PAGE)));
-  sideWin = { start, end: Math.min(len, start + SIDE_PAGE), src: APP.chapters };
+  sideWin = { start, end: Math.min(len, start + SIDE_PAGE), src: list };
 }
 
 /* 滚到底：只在尾部追加，已有条目不动，滚动位置自然不受影响 */
 function sideAppendMore() {
-  const len = APP.chapters.length;
-  if (sideWin.src !== APP.chapters || sideWin.end >= len) return;
+  const list = sideChapters();
+  const len = list.length;
+  if (sideWin.src !== list || sideWin.end >= len) return;
   const to = Math.min(len, sideWin.end + SIDE_PAGE);
   const frag = document.createDocumentFragment();
-  for (let i = sideWin.end; i < to; i++) frag.appendChild(chapterItem(APP.chapters[i]));
+  for (let i = sideWin.end; i < to; i++) frag.appendChild(chapterItem(list[i]));
   $('#chapterList').appendChild(frag);
   sideWin.end = to;
 }
@@ -265,12 +333,13 @@ function sideAppendMore() {
 /* 滚到顶：往头部补一页。用 scrollHeight 的增量把 scrollTop 顶回来，
    否则视口里的内容会整体往下跳一屏 */
 function sidePrependMore() {
-  if (sideWin.src !== APP.chapters || sideWin.start <= 0) return;
+  const list = sideChapters();
+  if (sideWin.src !== list || sideWin.start <= 0) return;
   const ul = $('#chapterList');
   const from = Math.max(0, sideWin.start - SIDE_PAGE);
   const before = ul.scrollHeight;
   const frag = document.createDocumentFragment();
-  for (let i = from; i < sideWin.start; i++) frag.appendChild(chapterItem(APP.chapters[i]));
+  for (let i = from; i < sideWin.start; i++) frag.appendChild(chapterItem(list[i]));
   ul.insertBefore(frag, ul.firstChild);
   sideWin.start = from;
   ul.scrollTop += ul.scrollHeight - before;
@@ -279,12 +348,13 @@ function sidePrependMore() {
 /* 侧栏滚到边界才补页：一帧最多处理一次，别让 scroll 事件把补页刷成连发。
    顶部阈值取得很小，要求真的滚到最上面，避免跳章后刚定位就往上补一页。 */
 function onSideScroll() {
-  if (sideScrollLock || sideWin.src !== APP.chapters) return;
+  const list = sideChapters();
+  if (sideScrollLock || sideWin.src !== list) return;
   const ul = $('#chapterList');
   const bottom = ul.scrollTop + ul.clientHeight >= ul.scrollHeight - 240;
   const top = ul.scrollTop <= 8 && sideWin.start > 0;
   if (!bottom && !top) return;
-  if (bottom && sideWin.end >= APP.chapters.length) return;
+  if (bottom && sideWin.end >= list.length) return;
   sideScrollLock = true;
   requestAnimationFrame(() => {
     if (bottom) sideAppendMore(); else sidePrependMore();
@@ -294,27 +364,36 @@ function onSideScroll() {
 
 function renderSidebar() {
   const ul = $('#chapterList');
-  const totalScenes = APP.scenes.length;
+  const list = sideChapters();
   $('#chapterStats').textContent = APP.chapters.length
-    ? `${APP.chapters.length} 章 · ${totalScenes} 场`
+    ? `${APP.chapters.length} 章 · ${APP.scenes.length} 场`
     : '';
-  $('#sidebarEmpty').classList.toggle('hidden', APP.chapters.length > 0);
+  // 筛过之后一条都没有：换成「没有符合条件的章节」，别让人以为书没导进来
+  const empty = $('#sidebarEmpty');
+  empty.classList.toggle('hidden', list.length > 0);
+  if (!list.length) {
+    empty.innerHTML = APP.chapters.length
+      ? `<p>没有符合条件的章节</p><p class="hint">${sideFilter === 'scenes' ? '还没有哪一章抽过分镜' : '还没有哪一章出过配图'}</p>`
+      : '<p>还没有内容</p><p class="hint">点右上角「导入小说」粘贴或拖入 txt</p>';
+  }
 
   const cur = APP.curChapter;
-  if (!APP.chapters.length) {
+  if (!list.length) {
     ul.innerHTML = '';
-    sideWin = { start: 0, end: 0, src: APP.chapters };
+    sideWin = { start: 0, end: 0, src: list };
     sideFollowId = null;
     return;
   }
-  const curIdx = cur ? Math.max(0, APP.chapters.findIndex(c => c.id === cur.id)) : 0;
-  // 只有换书、或当前章变了才让窗口跟着走；同一章内的重绘保持用户自己滚到的那一段
-  const follow = sideWin.src !== APP.chapters || (cur && sideFollowId !== cur.id);
-  if (follow) { sideWindowTo(curIdx); sideFollowId = cur ? cur.id : null; }
+  const curIdx = cur ? list.findIndex(c => c.id === cur.id) : -1;
+  // 只有换书、换筛选、或当前章在筛选结果里变了才让窗口跟着走；
+  // 同一章内的重绘保持用户自己滚到的那一段，上/下一章跳到被筛掉的章时也不打断浏览位置
+  const follow = sideWin.src !== list || (curIdx >= 0 && sideFollowId !== cur.id);
+  if (follow) sideWindowTo(list, Math.max(0, curIdx));
+  sideFollowId = cur ? cur.id : null;
 
   const keepTop = ul.scrollTop;   // 同段重绘（选场景等）别把列表位置弹回顶部
   const frag = document.createDocumentFragment();
-  for (let i = sideWin.start; i < sideWin.end; i++) frag.appendChild(chapterItem(APP.chapters[i]));
+  for (let i = sideWin.start; i < sideWin.end; i++) frag.appendChild(chapterItem(list[i]));
   sideScrollLock = true;          // 重建会让 scrollTop 归零，顺带产生的 scroll 事件要丢掉
   ul.innerHTML = '';
   ul.appendChild(frag);
@@ -849,6 +928,7 @@ async function renderImages(scene) {
       const fresh = await Store.get('scenes', scene.id);
       if (fresh) Object.assign(scene, fresh);
       APP.urlCache.clear();
+      refreshChapterStats();   // 删掉一张图，侧栏这章的「图」数要减
       render();
     };
     bar.append(dl, ref, del);
@@ -1505,6 +1585,7 @@ async function extractChapter(ch, silent) {
   try {
     const scenes = await API.extractScenes(ch.id);
     APP.scenes = APP.scenes.filter(s => s.chapterId !== ch.id).concat(scenes);
+    refreshChapterStats();   // 侧栏「场」数跟着更新
     APP.view = null;   // 抽完回到默认展示：有分镜就看分镜
     toast(`${ch.title} · 抽出 ${scenes.length} 个场景`, 'ok');
   } catch (e) {
@@ -1546,6 +1627,7 @@ async function extractAll() {
   }
   APP.busy = false;
   setProgress(false);
+  refreshChapterStats();   // 批量抽完统一刷一次侧栏统计
   render();
   toast(`完成：${ok} 章成功${fail ? '，' + fail + ' 章失败' : ''}`, 'ok');
 }
@@ -1615,6 +1697,7 @@ async function generateScene(scene, opts = {}) {
     const fresh = await Store.get('scenes', scene.id);
     if (fresh) Object.assign(scene, fresh);
     if (status) status.textContent = '完成';
+    if (!opts.batch) refreshChapterStats();   // 侧栏「图」数跟着更新；本章全出时最后统一刷一次
     render();
     return true;
   } catch (e) {
@@ -1634,11 +1717,12 @@ async function generateChapter() {
   renderInspector();
   for (let i = 0; i < ss.length; i++) {
     setProgress(true, i, ss.length, `${i + 1}/${ss.length} 出图中`);
-    const ok = await generateScene(ss[i]);
+    const ok = await generateScene(ss[i], { batch: true });
     if (!ok && i === 0) { toast('第一张就失败了，已停止', 'err'); break; }
   }
   APP.busy = false;
   setProgress(false);
+  refreshChapterStats();
   render();
 }
 
@@ -2496,7 +2580,9 @@ async function refreshSnips(chapterId) {
     APP.snips = (await API.listSnips(cid)) || [];
   } catch (e) {
     APP.snips = [];
+    return APP.snips;
   }
+  refreshChapterStats();   // 出图 / 删选段后，侧栏这一章的配图数跟着变
   return APP.snips;
 }
 
@@ -4089,6 +4175,11 @@ function bind() {
   $('#drawerMask').onclick = closeDrawer;
   // 章节侧栏：滚到上/下边界再补一页，几千章也不会一次性建满 DOM
   $('#chapterList').addEventListener('scroll', onSideScroll, { passive: true });
+  // 章节筛选：全部 / 有分镜 / 有配图，只换侧栏列表，不动当前章
+  $('#sideFilter').onclick = e => {
+    const btn = e.target.closest('button[data-f]');
+    if (btn) setSideFilter(btn.dataset.f);
+  };
   // 点顶栏以外的地方，或点了面板里的按钮，都把「更多」收起来
   document.addEventListener('click', e => {
     if (!e.target.closest || !e.target.closest('.topbar') || e.target.closest('.topbar-actions button')) closeMoreMenu();

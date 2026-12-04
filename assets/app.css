@@ -136,6 +136,17 @@ button { cursor: pointer; }
   color: var(--muted); text-transform: uppercase;
 }
 .stat { font-weight: 400; letter-spacing: 0; text-transform: none; }
+/* 章节筛选：三个并排的小按钮，只筛侧栏列表，不改变当前章 */
+.side-filter { display: flex; gap: 4px; padding: 0 10px 8px; }
+.side-filter button {
+  flex: 1; padding: 3px 0; border-radius: 6px; font-size: 11px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--muted);
+}
+.side-filter button:hover { border-color: var(--line-2); color: var(--ink-2); }
+.side-filter button.on {
+  background: var(--accent-soft); border-color: #e6d3b9;
+  color: var(--ink); font-weight: 600;
+}
 .chapter-list { list-style: none; margin: 0; padding: 0 8px 16px; overflow-y: auto; flex: 1; }
 .chapter-list li {
   padding: 8px 9px;
@@ -148,8 +159,10 @@ button { cursor: pointer; }
 .chapter-list li:hover { background: var(--panel-2); }
 .chapter-list li.active { background: var(--accent-soft); border-color: #e6d3b9; }
 .ci-title { font-size: 12.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ci-meta { font-size: 11px; color: var(--muted); display: flex; gap: 8px; }
+.ci-meta { font-size: 11px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; row-gap: 1px; }
 .ci-meta .done { color: var(--ok); }
+/* 配图数和分镜图分开着色：绿=分镜出图，棕=原文选段配图 */
+.ci-meta .snip { color: var(--accent); }
 .side-empty { padding: 30px 18px; text-align: center; color: var(--muted); }
 .side-empty p { margin: 4px 0; }
 .side-empty .hint { font-size: 11.5px; opacity: .8; }

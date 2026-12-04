@@ -68,6 +68,11 @@ const API = (() => {
     // 只补/重写本章的中英出图串，不重新切场景
     fillPrompts: (chapterId, force) => call('/api/extract/prompts', JSON_OPTS('POST', { chapterId, force: !!force })),
 
+    // 章节侧栏统计：后端按章汇总场数 / 已出图分镜 / 配图，前端不再自己拉全量选段去数。
+    // filter='scenes' / 'snips' 时后端只返回命中的章，前端直接拿结果铺列表
+    chapterStats: (filter) => call('/api/chapters/stats'
+      + (filter && filter !== 'all' ? '?filter=' + encodeURIComponent(filter) : '')),
+
     // 切章解析一律在后端做：粘贴的文本走 JSON，文件走 multipart
     importText: (text) => call('/api/import/text', JSON_OPTS('POST', { text })),
     importFile: (file) => {
