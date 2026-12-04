@@ -110,9 +110,14 @@ def _node_widgets(node, info):
     if not isinstance(named, dict) and isinstance(vals, dict):
         named = vals
     if isinstance(named, dict):
-        # named 里可能带 cls.mul 这种子控件键，只保留真正的输入名
+        # 只保留真正的输入名。注意动态下拉（COMFY_DYNAMICCOMBO_V3）的子控件
+        # 在 named 里是 "resize_type.multiplier" 这种带前缀的键，而 /prompt 里
+        # 要的正是这个带前缀的全名——不能按顶层输入名过滤掉，否则像
+        # ResizeImageMaskNode 就会少了 multiplier，ComfyUI 直接报
+        # 「Required input is missing: multiplier」并把整条下游支路忽略。
         allowed = set(_input_names(info))
-        return {k: v for k, v in named.items() if k in allowed}
+        return {k: v for k, v in named.items()
+                if k in allowed or ('.' in k and k.split('.', 1)[0] in allowed)}
     names = _widget_names(info)
     if not names or not isinstance(vals, list):
         return {}
