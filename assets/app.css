@@ -443,6 +443,21 @@ textarea { font-size: 12.5px; }
 }
 .img-preview-tools button:hover { background: rgba(255,255,255,.16); }
 .img-preview-tools .pct { font-size: 12px; min-width: 48px; font-variant-numeric: tabular-nums; }
+/* 多张翻看：两侧箭头 + 左上角「第几张 / 共几张」 */
+.img-preview-step {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  width: 44px; height: 44px; border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.25); background: rgba(0,0,0,.35);
+  color: #fff; font-size: 22px; line-height: 1; cursor: pointer;
+}
+.img-preview-step.prev { left: 14px; }
+.img-preview-step.next { right: 14px; }
+.img-preview-step:hover { background: rgba(0,0,0,.6); }
+.img-preview-count {
+  position: absolute; top: 16px; left: 16px; padding: 5px 11px;
+  border-radius: 999px; background: rgba(0,0,0,.45); color: #fff;
+  font-size: 12px; font-variant-numeric: tabular-nums; pointer-events: none;
+}
 .img-preview-x {
   position: absolute; top: 12px; right: 12px; width: 38px; height: 38px;
   border: 1px solid rgba(255,255,255,.25); border-radius: 50%;
@@ -965,11 +980,46 @@ mark.hl.on::before { color: #fff; }
   border: 1px solid var(--line); border-radius: 8px;
   background: var(--panel-2); cursor: zoom-in;
 }
-.pl-last-grid {
-  display: grid; gap: 4px;
-  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+/* 一批多张：像手里握着一把牌，叠成扇形微微张开；悬停时再散一点，
+   点哪张就从哪张看起（预览里可左右翻完这一批） */
+.pl-fan {
+  position: relative; height: 236px; padding: 6px 0;
+  display: flex; align-items: center; justify-content: center;
 }
-.pl-last-grid .pl-last-img { max-height: 168px; }
+.pl-fan-card {
+  --spread: 1;
+  position: absolute; left: 50%; top: 46%;
+  height: 186px; width: auto; max-width: 46%;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel); object-fit: contain;
+  box-shadow: 0 4px 10px -6px rgba(20, 18, 15, .28), 0 1px 2px rgba(20, 18, 15, .06);
+  cursor: zoom-in; -webkit-user-select: none; -webkit-user-drag: none;
+  transform: translate(-50%, -50%)
+             translateX(calc(var(--d) * var(--gap, 40px) * var(--spread)))
+             translateY(calc(var(--d) * var(--d) * 1.5px))
+             rotate(calc(var(--d) * var(--ang, 7deg) * var(--spread)));
+  transform-origin: 50% 120%;
+  transition: transform .28s cubic-bezier(.22, .8, .28, 1), box-shadow .28s ease;
+  z-index: var(--z, 1);
+  animation: fanIn .34s cubic-bezier(.22, .8, .28, 1);
+}
+/* 展开的顺序：从左到右一张张落下来，别整叠同时蹦 */
+@keyframes fanIn {
+  from { opacity: 0; transform: translate(-50%, -42%) translateX(0) rotate(0deg) scale(.96); }
+}
+.pl-fan:hover .pl-fan-card { --spread: 1.55; }
+.pl-fan .pl-fan-card:hover {
+  --spread: 1.55;
+  z-index: 99;
+  border-color: var(--line-2);
+  box-shadow: 0 16px 30px -14px rgba(20, 18, 15, .45), 0 2px 4px rgba(20, 18, 15, .08);
+}
+.pl-fan-tip {
+  position: absolute; left: 50%; bottom: 0; transform: translateX(-50%);
+  font-size: 11px; color: var(--muted); white-space: nowrap; pointer-events: none;
+  transition: opacity .2s ease;
+}
+.pl-fan:hover .pl-fan-tip { opacity: 0; }
 .pl-last-acts { display: flex; justify-content: flex-end; gap: 4px; }
 
 /* 出图中的占位卡：按本次所选宽高比先占住位置，转圈 + 扫光 + 记时，
@@ -1016,6 +1066,8 @@ mark.hl.on::before { color: #fff; }
   .pl-skel-sweep { opacity: .35; transform: none; }
   .pl-queue-dot { animation: none; opacity: 1; }
   .pl-hist-row.flash { animation: none; background: var(--accent-soft); }
+  .pl-fan-card { animation: none; transition: none; }
+  .pl-fan:hover .pl-fan-card { --spread: 1; }
 }
 
 /* ---------- 自定义出图：整窗固定一块画布 ---------- */
@@ -1035,7 +1087,8 @@ mark.hl.on::before { color: #fff; }
 .modal.pl-modal .pl-direct .btn { align-self: flex-end; }
 /* 框内看结果，图和占位都比整页时收一档 */
 .modal.pl-modal .pl-last-img { max-height: 300px; }
-.modal.pl-modal .pl-last-grid .pl-last-img { max-height: 200px; }
+.modal.pl-modal .pl-fan { height: 206px; }
+.modal.pl-modal .pl-fan-card { height: 168px; }
 .modal.pl-modal .pl-skel { max-width: calc(300px * var(--pl-ratio, 1.7778)); }
 /* 历史页自己滚，加载更多跟着列表走 */
 .modal.pl-modal .pl-hist { min-height: 0; }

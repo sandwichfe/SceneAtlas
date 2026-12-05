@@ -937,13 +937,25 @@ async function renderImages(scene) {
   });
 }
 
-/* 出图预览：滚轮以鼠标位置为锚点缩放，放大后按住拖动平移，双击切换，Esc/×/点空白关闭 */
+/* 出图预览：滚轮以鼠标位置为锚点缩放，放大后按住拖动平移，双击切换，Esc/×/点空白关闭。
+   多张时（一批出图 / 历史里的一次提交）可以左右翻看：两侧箭头、← → 键、左右滑动都行 */
 function previewImage(url, caption) {
+  openPreview([{ url, caption }], 0);
+}
+
+function previewImages(items, index) {
+  const shots = (items || [])
+    .map(x => (typeof x === 'string' ? { url: x, caption: '' } : x))
+    .filter(x => x && x.url);
+  if (!shots.length) return;
+  openPreview(shots, Math.min(shots.length - 1, Math.max(0, Number(index) || 0)));
+}
+
+function openPreview(shots, startIdx) {
+  const many = shots.length > 1;
   const mask = el('div', 'img-preview');
   const stage = el('div', 'img-preview-stage');
   const img = el('img', 'img-preview-img');
-  img.src = url;
-  img.alt = caption || '';
   img.draggable = false;
   stage.appendChild(img);
 
@@ -958,6 +970,16 @@ function previewImage(url, caption) {
   pct.title = '点击复位';
   tools.append(smaller, pct, bigger);
   mask.append(stage, tools, close);
+
+  // 多张才给翻看控件：两侧箭头 + 左上角「第几张 / 共几张」
+  const prev = el('button', 'img-preview-step prev', '‹');
+  const next = el('button', 'img-preview-step next', '›');
+  const counter = el('div', 'img-preview-count');
+  prev.title = '上一张（←）';
+  next.title = '下一张（→）';
+  prev.onclick = () => go(-1);
+  next.onclick = () => go(1);
+  if (many) mask.append(prev, next, counter);
 
   const MIN = 1, MAX = 8;
   let scale = 1, tx = 0, ty = 0;
@@ -1003,6 +1025,7 @@ function previewImage(url, caption) {
   // 指针集合：单指拖动平移，双指捏合缩放（捏合时两指中点同时负责平移）
   const pointers = new Map();          // pointerId -> 最新坐标
   let drag = null, pinch = null, moved = false;
+  let swipe = null;                    // 原尺寸下横向滑动换图用的起点
 
   // 当前两指的距离，以及中点相对舞台中心的偏移
   function pinchInfo() {
@@ -1021,13 +1044,15 @@ function previewImage(url, caption) {
     moved = false;                       // 每次按下先清掉上次拖拽标记
     if (pointers.size === 2) {
       // 双指捏合开始：记下起始距离，以及中点指尖下的那个像素点（缩放/平移时让它跟住中点）
-      drag = null;
+      drag = null; swipe = null;
       moved = true;                      // 捏合不当作「点空白关闭」
       const { dist, px, py } = pinchInfo();
       pinch = { dist, scale, ux: (px - tx) / scale, uy: (py - ty) / scale };
     } else if (pointers.size === 1 && scale > 1) {
       drag = { x: e.clientX, y: e.clientY, tx, ty };
       stage.classList.add('dragging');
+    } else if (pointers.size === 1 && many) {
+      swipe = { x: e.clientX, y: e.clientY };   // 没放大：允许左右滑动换图
     }
   });
 
@@ -1043,6 +1068,16 @@ function previewImage(url, caption) {
       clamp(); apply();
       return;
     }
+    if (swipe) {
+      const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+      // 横向拉出足够距离且明显压过纵向，才当作「翻一张」，免得轻微滑动就跳图
+      if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        moved = true;
+        swipe = null;
+        go(dx < 0 ? 1 : -1);
+      }
+      return;
+    }
     if (!drag) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
@@ -1053,6 +1088,7 @@ function previewImage(url, caption) {
 
   const endPointer = e => {
     pointers.delete(e.pointerId);
+    swipe = null;
     if (pointers.size < 2) pinch = null;
     if (pointers.size === 1) {
       // 捏合后剩一根手指：以它当前位置作为新起点，避免画面跳一下
@@ -1077,7 +1113,29 @@ function previewImage(url, caption) {
   bigger.onclick = () => zoomTo(scale * 1.5);
   pct.onclick = () => zoomTo(1);
 
-  const onKey = e => { if (e.key === 'Escape') done(); };
+  // 换图：缩放归位，顺手预载前后两张，翻的时候不用等它转圈
+  let idx = startIdx;
+  function show(i) {
+    idx = (i + shots.length) % shots.length;
+    img.src = shots[idx].url;
+    img.alt = shots[idx].caption || '';
+    scale = 1; tx = 0; ty = 0;
+    apply();
+    if (many) {
+      counter.textContent = `${idx + 1} / ${shots.length}`;
+      [1, -1].forEach(d => {
+        const n = shots[(idx + d + shots.length) % shots.length];
+        if (n && n.url) new Image().src = n.url;
+      });
+    }
+  }
+  function go(d) { if (many) show(idx + d); }
+
+  const onKey = e => {
+    if (e.key === 'Escape') { done(); return; }
+    if (e.key === 'ArrowLeft') { go(-1); e.preventDefault(); }
+    else if (e.key === 'ArrowRight') { go(1); e.preventDefault(); }
+  };
   // 老版 iOS Safari 会抢双指手势去缩放整页，预览期间挡掉（配合 CSS 的 touch-action: none）
   const noPagePinch = e => e.preventDefault();
   document.addEventListener('gesturestart', noPagePinch);
@@ -1094,7 +1152,7 @@ function previewImage(url, caption) {
   close.onclick = done;
   document.addEventListener('keydown', onKey);
   document.body.appendChild(mask);
-  apply();
+  show(startIdx);
 }
 
 function setAsReference(scene, rec) {
@@ -3335,6 +3393,21 @@ function openPromptLab() {
     }
   }
 
+  // 一批多张：像手里握着一把牌那样叠成扇形，悬停散开，点哪张就从哪张开始翻看
+  function fanHtml(list) {
+    const n = list.length;
+    const mid = (n - 1) / 2;
+    // 张数越多，牌间距和张开角度越小，整叠宽度控制在卡片宽度附近
+    const gap = Math.min(64, Math.max(24, Math.round(300 / Math.max(1, n - 1))));
+    const ang = Math.min(12, 44 / n);
+    const cards = list.map((x, i) =>
+      `<img class="pl-fan-card" data-iid="${x.id}" src="${x.url}" alt="这一批的一张" title="点击看大图"
+        style="--d:${(i - mid).toFixed(2)};--z:${i + 1}">`).join('');
+    return `<div class="pl-fan" style="--gap:${gap}px;--ang:${ang.toFixed(1)}deg">
+        ${cards}<span class="pl-fan-tip">点任意一张看大图 · 左右可翻看</span>
+      </div>`;
+  }
+
   // 「最近出图」卡：最近完成的一张（或一批多张），看大图 / 再来一张 / 复制 / 下载
   function paintLast(im, opts, images) {
     const list = (images && images.length) ? images : (im ? [im] : []);
@@ -3347,8 +3420,7 @@ function openPromptLab() {
     const main = list[0];
     lastBox.classList.remove('hidden');
     const body = list.length > 1
-      ? `<div class="pl-last-grid">${list.map(x =>
-          `<img class="pl-last-img" data-iid="${x.id}" src="${x.url}" alt="这一批的一张" title="点击看大图">`).join('')}</div>`
+      ? fanHtml(list)
       : `<img class="pl-last-img" src="${main.url}" alt="最近出图" title="点击看大图">`;
     lastBox.innerHTML = `
       <div class="pl-last-head"><span>最近出图${list.length > 1 ? ` · ${list.length} 张` : ''}</span>
@@ -3360,9 +3432,14 @@ function openPromptLab() {
         <button class="mini-btn" data-last="dl">${list.length > 1 ? '全部下载' : '下载'}</button>
         <button class="mini-btn" data-last="hist">到出图历史</button>
       </div>`;
+    // 一批多张的扇形：点哪张就从哪张开始，预览里能左右翻完这一批
+    const shots = list.map(x => ({ url: x.url, caption: main.prompt || '自定义出图' }));
+    lastBox.querySelectorAll('.pl-fan-card').forEach(card => {
+      card.onclick = () => previewImages(shots, list.findIndex(x => x.id === card.dataset.iid));
+    });
     lastBox.querySelectorAll('.pl-last-img').forEach(img => {
       const it = img.dataset.iid ? list.find(x => x.id === img.dataset.iid) : main;
-      img.onclick = () => previewImage((it || main).url, main.prompt || '自定义出图');
+      img.onclick = () => previewImages(shots, Math.max(0, list.indexOf(it || main)));
     });
     lastBox.querySelectorAll('[data-last]').forEach(b => {
       b.onclick = () => {
@@ -3467,12 +3544,10 @@ function openPromptLab() {
   function bindHistRow(row) {
     const g = histGroups.find(x => x.key === row.dataset.key);
     if (!g) return;
-    // 缩略图逐张点开大图；一批多张时也是一张一个入口
+    // 缩略图逐张点开大图；一批多张时从点的那张起，预览里可左右翻完这一批
+    const shots = g.images.map(im => ({ url: im.url, caption: g.prompt || '自定义出图' }));
     row.querySelectorAll('.pl-hist-thumb[data-iid]').forEach(th => {
-      th.onclick = () => {
-        const im = g.images.find(x => x.id === th.dataset.iid);
-        if (im) previewImage(im.url, g.prompt || '自定义出图');
-      };
+      th.onclick = () => previewImages(shots, g.images.findIndex(x => x.id === th.dataset.iid));
     });
     const more = row.querySelector('[data-more]');
     if (more) more.onclick = () => {
