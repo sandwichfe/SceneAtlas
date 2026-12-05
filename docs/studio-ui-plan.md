@@ -153,3 +153,28 @@
 | `assets/app.js` | 删示例词相关代码；新增 `#plHistTop` 与 `syncHistTop()`（scroll、`paintHistory` 里各调一次） |
 | `assets/app.css` | 删 `.pl-ideas` / `.pl-idea`；新增 `.pl-hist-top` |
 | `index.html` | `app.css?v=38` / `app.js?v=45` |
+
+## 11. 移动端布局修复（按钮被挡住 / 参数行大空白）
+
+**症状**：手机上展开「分辨率 / 一次出几张」后，「出图」按钮消失，位置被比例 chip 和参数块占了；
+展开区里每一行之间还有 100px 左右空白。
+
+**原因一：按钮被挤出盒子。**
+`.pl-direct` 是 `flex: 1 1 auto`，pane 高度不够时它会被压缩到 `min-height:116px`；
+但里面的 textarea 有 `min-height:120px`，按钮只能排到容器外面。`.pl-params` 在 DOM 中更靠后，
+绘制时压在按钮上面，于是按钮看起来「消失」了。键盘弹出会缩短 pane 高度，触发同样的压缩。
+修法：`.pl-direct` 改 `flex: 1 0 auto`——只长不缩，放不下让 pane 自己滚。
+
+**原因二：行内 flex-basis 在竖排里变成了高度。**
+参数行的列宽以前写成行内 `style="flex:0 0 96px"`。手机媒体查询把 `.mrow` 改成
+`flex-direction: column` 后，这个 flex-basis 直接当高度用，于是 96 / 116 / 140px 的行高
+把展开区撑出一堆空白。
+修法：列宽挪到 `.pl-f-count` / `.pl-f-wh` 类（`.pl-more .mrow > .mfield` 统一可伸缩），
+手机端再加一条 `.pl-more .mrow > .mfield { flex: 0 0 auto; }`。
+
+**顺带**：`promptBox` 聚焦时用 `visualViewport` 量一下「出图」按钮是否被键盘盖住，
+盖住就把 make pane 往下滚一点（只在 ≤720px 生效）。
+
+验证方式：用无头 Edge 在 390×700 下渲染同样结构量 `getBoundingClientRect`——
+修复前 `.pl-direct` 高 116、按钮 y=233 而 `.pl-params` y=234（完全重叠）；
+修复后 `.pl-direct` 高 200、按钮 y=271 结束于 305，`.pl-params` 从 318 开始，无重叠。

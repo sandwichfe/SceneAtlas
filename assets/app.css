@@ -936,6 +936,11 @@ mark.hl.on::before { color: #fff; }
 .pl-summary.open .pl-sum-caret { transform: rotate(180deg); }
 .pl-more { display: flex; flex-direction: column; gap: 10px; }
 .pl-more .mfield { min-width: 0; }   /* 模板名很长时别把一栏撑破 */
+/* 桌面横排的列宽。注意别用行内 style 写 flex-basis：手机端 .mrow 会变成竖排，
+   那时的 flex-basis 会直接当高度用，把参数区撑出一堆空白（已踩过）。 */
+.pl-more .mrow > .mfield { flex: 1 1 120px; }
+.pl-more .mrow > .pl-f-count { flex: 0 0 116px; }
+.pl-more .mrow > .pl-f-wh { flex: 0 0 96px; }
 .pl-size-note { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.5; }
 /* 键盘焦点：输入框那几条把 outline 去掉了，这里补一圈看得见的环 */
 .pl-shell button:focus-visible,
@@ -1259,9 +1264,11 @@ mark.hl.on::before { color: #fff; }
 /* 框不够高时让整页滚，别把里面的输入框/图片压扁 */
 .pl-shell .set-pane > * { flex: 0 0 auto; }
 .pl-shell .pl-last-img, .pl-shell .pl-skel { flex: 0 0 auto; }
-/* 出图页：提示词框吃掉剩余高度，写长串不用手动拖；没图时也不会留一大块空 */
+/* 出图页：提示词框吃掉剩余高度，写长串不用手动拖；没图时也不会留一大块空。
+   只长不缩（flex-shrink 0）：pane 放不下时让它自己滚，别把「出图」按钮挤出
+   .pl-direct 的盒子、压到下面的参数块底下（手机上展开参数 / 弹键盘时会触发）。 */
 .pl-shell .set-pane[data-pane="make"] .pl-direct {
-  flex: 1 1 auto; min-height: 116px; align-items: stretch;
+  flex: 1 0 auto; min-height: 116px; align-items: stretch;
 }
 .pl-shell .pl-direct textarea { min-height: 120px; resize: none; }
 /* 框内看结果，图和占位都比整页时收一档 */
@@ -1455,6 +1462,8 @@ mark.hl.on::before { color: #fff; }
   /* 搜索弹框占满一屏时，结果区直接吃掉剩余高度 */
   .search-results { max-height: calc(100dvh - 232px); }
   .mrow { flex-direction: column; gap: 10px; }
+  /* 竖排时 flex-basis 会变成高度：参数行一律按内容高，别撑出空白 */
+  .pl-more .mrow > .mfield { flex: 0 0 auto; }
   /* 手机上名称列收窄，值那列才有地方打字 */
   .hdr-row .hdr-k { flex: 0 0 118px; }
 

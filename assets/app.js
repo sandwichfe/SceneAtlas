@@ -3007,16 +3007,16 @@ function openPromptLab() {
 
       <div id="plMore" class="pl-more hidden">
         <div class="mrow">
-          <div class="mfield" style="flex:1 1 140px;min-width:0"><label>分辨率 · 按总像素算</label>
+          <div class="mfield"><label>分辨率 · 按总像素算</label>
             <div class="chip-picker" id="plTier"><button class="chip" data-edge="1024">1K</button><button class="chip" data-edge="2048">2K</button><button class="chip" data-edge="4096">4K</button></div>
           </div>
-          <div class="mfield" style="flex:0 0 116px;"><label>一次出几张</label>
+          <div class="mfield pl-f-count"><label>一次出几张</label>
             <div class="chip-picker" id="plCount"><button class="chip" data-count="1">1</button><button class="chip" data-count="2">2</button><button class="chip" data-count="4">4</button></div>
           </div>
         </div>
         <div class="mrow">
-          <div class="mfield" style="flex:0 0 96px;"><label>宽</label><input id="plW" type="number" step="64"></div>
-          <div class="mfield" style="flex:0 0 96px;"><label>高</label><input id="plH" type="number" step="64"></div>
+          <div class="mfield pl-f-wh"><label>宽</label><input id="plW" type="number" step="64"></div>
+          <div class="mfield pl-f-wh"><label>高</label><input id="plH" type="number" step="64"></div>
           <div class="mfield"><label>工作流模板</label><select id="plWf"></select></div>
         </div>
         <p class="pl-size-note">宽高按 64 对齐，范围 256–2048；改完自动重算档位。</p>
@@ -4138,6 +4138,16 @@ function openPromptLab() {
     promptBox.focus();
     toast('已提交，出图中 · 可以接着写下一条', 'ok');
   };
+  // 手机上键盘一弹，可视高度会少一截：把「出图」按钮滚进可视区，别让它埋在键盘后面
+  promptBox.addEventListener('focus', () => {
+    if (window.innerWidth > 720) return;
+    setTimeout(() => {
+      const vv = window.visualViewport;
+      const visibleBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+      const over = genBtn.getBoundingClientRect().bottom + 12 - visibleBottom;
+      if (over > 0) makePane.scrollBy({ top: over, behavior: 'smooth' });
+    }, 300);
+  });
   // Ctrl / ⌘ + Enter 直接出图，回车仍然正常换行；↑ / ↓ 翻提示词历史
   promptBox.onkeydown = e => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); genBtn.click(); return; }
