@@ -982,6 +982,19 @@ function openPreview(shots, startIdx) {
   next.onclick = () => go(1);
   if (many) mask.append(prev, next, counter);
 
+  // 箭头默认贴屏幕边缘，竖图/宽屏下离图太远；按图片实际显示宽度往里挪，
+  // 始终挨着图片两侧（14px 是贴边兜底，图片铺满宽度时就是这个值）
+  const STEP_W = 44, STEP_GAP = 12;
+  function placeSteps() {
+    if (!many) return;
+    const sw = stage.clientWidth;
+    const w = img.offsetWidth || sw;   // offsetWidth 不受 transform 缩放影响
+    const inset = Math.max(14, Math.round((sw - w) / 2 - STEP_W - STEP_GAP));
+    prev.style.left = inset + 'px';
+    next.style.right = inset + 'px';
+  }
+  img.addEventListener('load', placeSteps);
+
   const MIN = 1, MAX = 8;
   let scale = 1, tx = 0, ty = 0;
 
@@ -1140,9 +1153,11 @@ function openPreview(shots, startIdx) {
   // 老版 iOS Safari 会抢双指手势去缩放整页，预览期间挡掉（配合 CSS 的 touch-action: none）
   const noPagePinch = e => e.preventDefault();
   document.addEventListener('gesturestart', noPagePinch);
+  window.addEventListener('resize', placeSteps);
   function done() {
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('gesturestart', noPagePinch);
+    window.removeEventListener('resize', placeSteps);
     mask.remove();
   }
   // 点空白处关闭；拖拽松手后浏览器会补一次 click，用 moved 忽略掉
