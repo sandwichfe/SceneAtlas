@@ -239,6 +239,8 @@ def custom_pending():
             'stage': j['stage'] or '',
             'createdAt': j['createdAt'],
             'width': o.get('width'), 'height': o.get('height'),
+            'ratio': o.get('ratio') or '',
+            'workflowName': o.get('wfName') or '',
             'count': o.get('count') or 1,
             'waiting': ahead,
         })
@@ -289,6 +291,12 @@ def _custom_opts(raw):
         val = raw.get(key)
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()
+    # 只用于回看：模板名（模板库里的 key）与画面比例，出图时不会读到它们，
+    # worker 会把它们快照进图片 meta，历史里就能看出「哪份模板、什么比例」
+    for key in ('wfName', 'ratio'):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()[:80]
     wf = raw.get('workflow')
     if isinstance(wf, str) and wf.strip():
         try:

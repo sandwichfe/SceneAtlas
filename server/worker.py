@@ -153,6 +153,22 @@ async def run_job(job):
         # 一次出几张：数量在 opts.count 里（前端的「出图数量」）。串行一张一张出，
         # 全部出完再一起入库——中途失败不会在历史里留下「半批」图
         count = _job_count(jopts)
+        # 出图参数快照：跟着图片一起落库，历史里能回看「这张是用哪份模板、多大、什么比例出的」。
+        # 存快照而不是事后读设置：全局参数改过了，旧图仍能还原当时那套
+        params = {
+            'backend': backend,
+            'width': img_cfg.get('width', 1024),
+            'height': img_cfg.get('height', 576),
+            'steps': img_cfg.get('steps', 28),
+            'cfg': img_cfg.get('cfg', 7),
+            'sampler': img_cfg.get('sampler') or '',
+            'scheduler': img_cfg.get('scheduler') or '',
+            'ckpt': img_cfg.get('ckpt') or '',
+            'model': (img_cfg.get('openai') or {}).get('model') or '',
+            'workflowName': (jopts.get('wfName') or '').strip(),   # 模板库里的名字；空=跟随设置
+            'ratio': (jopts.get('ratio') or '').strip(),           # 画面比例；空=手填宽高
+            'count': count,
+        }
         base_seed = job['seed'] or (int(time.time() * 1000) % (10 ** 15))
         if count > 1:
             note('本次共 %d 张，一张一张出' % count)
@@ -210,7 +226,7 @@ async def run_job(job):
             if count > 1:
                 # 同一批用 job id 串起来：历史里按批合成一行，点开能看这一批的每张
                 meta = dict(meta, batch=jid, index=idx, count=count)
-            outs.append((data, seed_used, meta))
+            outs.append((data, seed_used, dict(meta, params=params)))
 
         if jid in CANCELED:
             raise Canceled()

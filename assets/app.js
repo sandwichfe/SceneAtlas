@@ -2976,7 +2976,7 @@ function openPromptLab() {
       <div class="mfield" style="flex:0 0 96px;"><label>高</label><input id="plH" type="number" step="64"></div>
       <div class="mfield"><label>工作流 · 模板库里的名字</label><select id="plWf"></select></div>
     </div>
-    <div class="note">点「出图」只是提交任务：它立刻出现在「出图历史」顶部（排队中 / 出图中），输入框清空，可以接着写下一条。「出图数量」大于 1 时同一份提示词连着出多张（种子逐张加一），历史里合成一行；尺寸和工作流只作用于这里的出图，不动「设置」里的全局值；选模板会连带用它的模型 / 步数 / CFG / 采样器。提示词原样送出，不拼风格词；出的图只进「出图历史」（全局一份，换作品也都在），不进分镜、不进选段配图。Ctrl / ⌘ + Enter 也能提交。</div>
+    <div class="note">点「出图」只是提交任务：它立刻出现在「出图历史」顶部（排队中 / 出图中），输入框清空，可以接着写下一条。「出图数量」大于 1 时同一份提示词连着出多张（种子逐张加一），历史里合成一行；尺寸和工作流只作用于这里的出图，不动「设置」里的全局值；选模板会连带用它的模型 / 步数 / CFG / 采样器。提示词原样送出，不拼风格词；出的图只进「出图历史」（全局一份，换作品也都在），不进分镜、不进选段配图。每张的比例 / 尺寸 / 模板 / 步数 / seed 会跟着图一起记进历史，行尾「参数」能回看，也能填回这一页重出。Ctrl / ⌘ + Enter 也能提交。</div>
     </div>
 
     <div class="set-pane" data-pane="hist">
@@ -3026,6 +3026,31 @@ function openPromptLab() {
   const sizePicker = bindSizePicker({
     tierBox: m.querySelector('#plTier'), ratioBox: m.querySelector('#plRatio'), wIn, hIn,
   });
+  // 当前点亮的比例：手填宽高时可能一个都不亮，那就记空，历史里显示「自定义」
+  const litRatio = () => {
+    const on = m.querySelector('#plRatio .chip.on');
+    return on ? on.dataset.ratio : '';
+  };
+  // 从图片 meta 里的参数快照还原一份出图 opts：模板内容按名字回查模板库，
+  // 模板已经被删了就退回「跟随设置」，不至于把旧参数带错
+  function optsFromImage(im) {
+    const p = (im && im.meta && im.meta.params) || {};
+    const ent = p.workflowName ? wfEntry(p.workflowName) : { workflow: '', defaults: {} };
+    const d = ent.defaults || {};
+    return {
+      width: +p.width || undefined,
+      height: +p.height || undefined,
+      count: 1,
+      workflow: ent.workflow || '',
+      ckpt: d.ckpt || p.ckpt || '',
+      steps: d.steps || p.steps,
+      cfg: d.cfg || p.cfg,
+      sampler: d.sampler || p.sampler || '',
+      scheduler: d.scheduler || p.scheduler || '',
+      ratio: p.ratio || '',
+      wfName: wfLib[p.workflowName] ? p.workflowName : '',
+    };
+  }
   // 出图数量：一次提交连着出几张，同一份提示词、逐张换种子；和尺寸一样记在浏览器里
   const countBox = m.querySelector('#plCount');
   const COUNT_CHOICES = [1, 2, 4];
@@ -3094,6 +3119,31 @@ function openPromptLab() {
     ? ('排队中' + (it.waiting > 0 ? ` · 前面还有 ${it.waiting} 个` : ''))
     : (it.stage || '出图中');
 
+  // 「再来一张」用哪套参数：优先本次会话提交时的原样 opts；
+  // 刷新过 / 换了设备就没有那份了，退回图片 meta 里的参数快照
+  function replayOpts(im, opts) {
+    const ok = o => !!(o && (o.width || o.workflow || o.wfName || o.ckpt));
+    if (ok(opts)) return opts;
+    const cached = optsOf.get(im.id);
+    return ok(cached) ? cached : optsFromImage(im);
+  }
+
+  // 参数小标签：比例 / 宽×高 / 模板名。任务行和历史行共用同一套口径，
+  // 缺哪项就不画哪项——老图没有参数快照，不该显示一堆「—」
+  function paramTags(p) {
+    const bits = [];
+    if (p.ratio) bits.push(`<span class="pl-tag ratio">${esc(p.ratio)}</span>`);
+    const w = +p.width, h = +p.height;
+    if (w > 0 && h > 0) bits.push(`<span class="pl-tag size">${w} × ${h}</span>`);
+    if (p.workflowName) {
+      bits.push(`<span class="pl-tag wf" title="工作流模板：${esc(p.workflowName)}">${esc(p.workflowName)}</span>`);
+    } else if (p.showDefaultWf || p.backend) {
+      // 有参数快照却没模板名 = 当时选的是「跟随设置」
+      bits.push('<span class="pl-tag wf off" title="出图时用的是「设置」里的当前模板">设置里的模板</span>');
+    }
+    return bits.join('');
+  }
+
   function pendRowHtml(it) {
     const w = +it.width > 0 ? +it.width : 1024;
     const h = +it.height > 0 ? +it.height : 576;
@@ -3104,9 +3154,13 @@ function openPromptLab() {
         <div class="pl-hist-thumb pl-pend-thumb"><span class="pl-ring"></span></div>
         <div class="pl-hist-body">
           <p class="pl-hist-prompt">${esc(it.prompt || '')}</p>
+          <div class="pl-hist-tags">
+            ${paramTags({ ratio: it.ratio, width: w, height: h,
+                          workflowName: it.workflowName, showDefaultWf: true })}
+            ${n > 1 ? `<span class="pl-tag count">${n} 张</span>` : ''}
+          </div>
           <div class="pl-hist-meta">
             <b class="pl-pend-badge${queued ? ' queued' : ''}">${queued ? '排队中' : '出图中'}</b>
-            <span>${w} × ${h}${n > 1 ? ` · ${n} 张` : ''}</span>
             <span class="pl-pend-stage">${esc(pendStageText(it))}</span>
             <span class="pl-pend-time">${elapsedText(it.createdAt)}</span>
             <button class="mini-btn pl-hist-more hidden" data-more>展开</button>
@@ -3388,6 +3442,7 @@ function openPromptLab() {
         status: job.status || 'queued', stage: job.stage || '排队中',
         createdAt: job.createdAt || Date.now(),
         width: o.width, height: o.height, count: o.count || 1,
+        ratio: o.ratio || '', workflowName: o.wfName || '',
         waiting: pendings.length,
       });
       paintPending();
@@ -3431,9 +3486,12 @@ function openPromptLab() {
     const body = list.length > 1
       ? fanHtml(list)
       : `<img class="pl-last-img" src="${main.url}" alt="最近出图" title="点击看大图">`;
+    const lastParams = (main.meta && main.meta.params) || {};
+    const lastTags = paramTags(lastParams);
     lastBox.innerHTML = `
       <div class="pl-last-head"><span>最近出图${list.length > 1 ? ` · ${list.length} 张` : ''}</span>
         <span class="pl-hist-meta">${fmtWhen(main.createdAt)}${main.seed ? ` · seed ${main.seed}` : ''}</span></div>
+      ${lastTags ? `<div class="pl-hist-tags">${lastTags}</div>` : ''}
       ${body}
       <div class="pl-last-acts">
         <button class="mini-btn" data-last="again">再来一张</button>
@@ -3455,7 +3513,7 @@ function openPromptLab() {
         const act = b.dataset.last;
         if (act === 'copy') copyText(main.prompt);
         else if (act === 'dl') list.forEach((x, i) => setTimeout(() => downloadImg(x), i * 160));
-        else if (act === 'again') submitTask(main.prompt, opts || optsOf.get(main.id) || {}, genBtn);
+        else if (act === 'again') submitTask(main.prompt, replayOpts(main, opts), genBtn);
         else if (act === 'hist') switchTab('hist');
       };
     });
@@ -3488,6 +3546,7 @@ function openPromptLab() {
         key, batch, images: [im],
         prompt: im.prompt || '', createdAt: im.createdAt || 0, seed: im.seed,
         count: (im.meta && im.meta.count) || 1,
+        params: (im.meta && im.meta.params) || {},   // 出图参数快照；老图没有就是空对象
       };
       byKey.set(key, g);
       out.push(g);
@@ -3498,19 +3557,23 @@ function openPromptLab() {
     return out;
   }
 
-  // 一行：缩略图（一张就是原来那张；多张就是小网格）+ 出图词 + 时间
+  // 一行：缩略图（一张就是原来那张；多张就是小网格）+ 出图词 + 参数标签 + 时间
   function histRowHtml(g) {
     const n = g.images.length;
+    const p = g.params || {};
     const thumbs = g.images.map(im =>
       `<img class="pl-hist-thumb" data-iid="${im.id}" src="${im.thumbUrl}" loading="lazy" alt="" title="点击看大图">`).join('');
+    const tags = paramTags(p);
     return `
       <div class="pl-hist-row" data-key="${esc(g.key)}">
         <div class="pl-hist-thumbs" data-count="${n}">${thumbs}</div>
         <div class="pl-hist-body">
           <p class="pl-hist-prompt">${esc(g.prompt || '（这张图没有记录出图词）')}</p>
+          ${tags || n > 1 ? `<div class="pl-hist-tags">${tags}${n > 1 ? `<span class="pl-tag count">${n} 张</span>` : ''}</div>` : ''}
           <div class="pl-hist-meta">${fmtWhen(g.createdAt)}${g.seed ? ` · seed ${g.seed}` : ''}${n > 1 ? ` · ${n} 张` : ''}<button class="mini-btn pl-hist-more hidden" data-more>展开</button></div>
         </div>
         <div class="pl-hist-acts">
+          <button class="mini-btn" data-info title="看这张（批）的完整出图参数">参数</button>
           <button class="mini-btn" data-copy title="复制出图词">复制</button>
           <button class="mini-btn" data-dl title="${n > 1 ? '下载这一批' : '下载原图'}">${n > 1 ? '全部下载' : '下载'}</button>
           <button class="mini-btn pl-hist-del" data-del title="${n > 1 ? '删除这一批' : '删除这张'}">✕</button>
@@ -3563,6 +3626,11 @@ function openPromptLab() {
       const p = more.closest('.pl-hist-body').querySelector('.pl-hist-prompt');
       more.textContent = p.classList.toggle('open') ? '收起' : '展开';
     };
+    const info = row.querySelector('[data-info]');
+    if (info) info.onclick = e => {
+      e.stopPropagation();
+      openImageDetail(g);
+    };
     const copy = row.querySelector('[data-copy]');
     if (copy) copy.onclick = e => {
       e.stopPropagation();
@@ -3592,6 +3660,69 @@ function openPromptLab() {
         fillHistPane();                        // 少了一条，后面还有就顺手补上
       } catch (err) { toast(err.message, 'err'); }
     };
+  }
+
+  /* 参数详情：列表一行只放三个关键标签（比例 / 尺寸 / 模板），
+     模型、步数、CFG、采样器、seed 这些收进详情弹窗——一屏看全，
+     还能把整套参数带回「出图」页重出，不用照着抄。 */
+  function openImageDetail(g) {
+    const p = g.params || {};
+    const n = g.images.length;
+    const first = g.images[0];
+    const seeds = g.images.map(x => x.seed).filter(Boolean);
+    const seedText = !seeds.length ? '—'
+      : n > 1 ? `${seeds[0]} … ${seeds[seeds.length - 1]}（逐张 +1）` : String(seeds[0]);
+    // 旧版本出的图没有参数快照：只列还能确定的几项，别摆一屏「—」
+    const hasParams = !!(p && Object.keys(p).length);
+    const rows = [];
+    if (hasParams) {
+      rows.push(['出图方式', p.backend === 'openai' ? 'OpenAI 兼容图像接口'
+        : p.backend === 'comfyui' ? '本地 ComfyUI' : '—']);
+      rows.push(p.backend === 'openai'
+        ? ['模型', p.model || '—']
+        : ['Checkpoint', p.ckpt || '（模板自带 / 不需要）']);
+      rows.push(['工作流模板', p.workflowName || '设置里的当前模板']);
+      rows.push(['画面比例', p.ratio || '按宽高自定义']);
+      rows.push(['宽 × 高', `${p.width || '?'} × ${p.height || '?'}`]);
+      rows.push(['步数 / CFG', `${p.steps != null ? p.steps + ' 步' : '—'} · CFG ${p.cfg != null ? p.cfg : '—'}`]);
+      rows.push(['采样器 / 调度器', [p.sampler, p.scheduler].filter(Boolean).join(' · ') || '—']);
+    }
+    rows.push(['Seed', seedText]);
+    rows.push(['出图时间', fmtWhen(g.createdAt)]);
+    rows.push(['图片', n > 1 ? `${n} 张（同一批）` : '1 张']);
+    const html = `
+      <div class="pl-detail">
+        <img class="pl-detail-img" src="${first.url}" alt="这张图">
+        <p class="pl-detail-prompt">${esc(g.prompt || '（没有记录出图词）')}</p>
+        ${hasParams ? '' : '<p class="note">这张是旧版本出的图，当时没有记录比例 / 模板 / 步数这些参数。</p>'}
+        <dl class="pl-detail-rows">
+          ${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(String(v))}</dd></div>`).join('')}
+        </dl>
+      </div>`;
+    const btns = [
+      { text: '关闭', act: closeModal },
+      { text: '复制提示词', act: () => { copyText(g.prompt); } },
+    ];
+    // 没参数快照就没什么可填的，别给一个只会带过提示词的按钮
+    if (hasParams) btns.push({ text: '填回出图页', primary: true, act: () => useImageParams(g) });
+    openModal('出图参数', html, btns);
+  }
+
+  // 把某一条的提示词 + 尺寸 + 模板带回到「出图」页，剩下的参数由模板自带的默认值补上
+  function useImageParams(g) {
+    const p = g.params || {};
+    promptBox.value = g.prompt || '';
+    if (p.width) wIn.value = clampSize(p.width, 1024);
+    if (p.height) hIn.value = clampSize(p.height, 576);
+    sizePicker.mark();
+    wfSel.value = (p.workflowName && wfLib[p.workflowName]) ? p.workflowName : '';
+    plCount = 1;
+    markCount();
+    rememberOpts();
+    closeModal();
+    switchTab('make');
+    promptBox.focus();
+    toast('参数已带回出图页，点「出图」重出', 'ok');
   }
 
   // 「加载更多」按钮：还有下一张才露面，读取中改成文案
@@ -3690,6 +3821,9 @@ function openPromptLab() {
       cfg: dft.cfg,
       sampler: dft.sampler || '',
       scheduler: dft.scheduler || '',
+      // 只用于历史回看：当时选的模板名与画面比例（出图本身不读这两项）
+      wfName: wfSel.value || '',
+      ratio: litRatio(),
     };
     if (!await submitTask(p, opts, genBtn)) return;   // 提交失败：提示词留着，别清
     promptBox.value = '';                             // 提交完就清空，接着写下一条
