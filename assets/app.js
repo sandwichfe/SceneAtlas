@@ -3001,8 +3001,9 @@ function openPromptLab() {
           <i style="width:${iw.toFixed(1)}px;height:${ih.toFixed(1)}px"></i><span>${k}</span></button>`;
       }).join('')}</div>
 
-      <button id="plSummary" class="pl-summary" title="展开分辨率 / 数量 / 工作流">
-        <span id="plSummaryText"></span><span class="pl-sum-caret">▾</span>
+      <button id="plSummary" class="pl-summary" aria-expanded="false" aria-controls="plMore" title="展开分辨率 / 数量 / 工作流">
+        <span id="plSummaryText"></span>
+        <span class="pl-sum-toggle"><span class="pl-sum-label">展开参数</span><span class="pl-sum-caret" aria-hidden="true">▾</span></span>
       </button>
 
       <div id="plMore" class="pl-more hidden">
@@ -3017,7 +3018,7 @@ function openPromptLab() {
         <div class="mrow">
           <div class="mfield pl-f-wh"><label>宽</label><input id="plW" type="number" step="64"></div>
           <div class="mfield pl-f-wh"><label>高</label><input id="plH" type="number" step="64"></div>
-          <div class="mfield"><label>工作流模板</label><select id="plWf"></select></div>
+          <div class="mfield pl-f-wf"><label>工作流模板</label><select id="plWf"></select></div>
         </div>
         <p class="pl-size-note">宽高按 64 对齐，范围 256–2048；改完自动重算档位。</p>
       </div>
@@ -3140,11 +3141,14 @@ function openPromptLab() {
     bits.push(wfSel.value || '跟随设置');
     sumText.textContent = bits.join(' · ');
   }
+  const sumLabel = sumBtn.querySelector('.pl-sum-label');
   sumBtn.onclick = () => {
     const open = moreBox.classList.contains('hidden');
     moreBox.classList.toggle('hidden', !open);
     sumBtn.classList.toggle('open', open);
-    sumBtn.title = open ? '收起参数' : '展开分辨率 / 数量 / 工作流';
+    sumBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    sumLabel.textContent = open ? '收起参数' : '展开参数';
+    sumBtn.title = open ? '收起分辨率 / 数量 / 工作流' : '展开分辨率 / 数量 / 工作流';
     if (open) revealGrown(moreBox, 0);   // 展开出来的参数就在按钮下面，别让人再往下找
   };
 
