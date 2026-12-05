@@ -3141,9 +3141,11 @@ function openPromptLab() {
     sumText.textContent = bits.join(' · ');
   }
   sumBtn.onclick = () => {
-    const hidden = moreBox.classList.toggle('hidden');
-    sumBtn.classList.toggle('open', !hidden);
-    sumBtn.title = hidden ? '展开分辨率 / 数量 / 工作流' : '收起参数';
+    const open = moreBox.classList.contains('hidden');
+    moreBox.classList.toggle('hidden', !open);
+    sumBtn.classList.toggle('open', open);
+    sumBtn.title = open ? '收起参数' : '展开分辨率 / 数量 / 工作流';
+    if (open) revealGrown(moreBox, 0);   // 展开出来的参数就在按钮下面，别让人再往下找
   };
 
   // 宽高失焦就对齐到 64 并钳进范围：别等点「出图」才悄悄把 5000 改成 2048
@@ -3355,6 +3357,9 @@ function openPromptLab() {
     return bits.join('');
   }
 
+  // 「展开 / 收起」：提示词折行时才露出来，胶囊样式比一行小字更好认
+  const moreBtnHtml = `<button class="pl-hist-more hidden" data-more aria-expanded="false" title="展开整段出图词"><span class="pl-more-txt">展开全文</span><span class="pl-more-caret" aria-hidden="true">▾</span></button>`;
+
   function pendRowHtml(it) {
     const w = +it.width > 0 ? +it.width : 1024;
     const h = +it.height > 0 ? +it.height : 576;
@@ -3374,7 +3379,7 @@ function openPromptLab() {
             <b class="pl-pend-badge${queued ? ' queued' : ''}">${queued ? '排队中' : '出图中'}</b>
             <span class="pl-pend-stage">${esc(pendStageText(it))}</span>
             <span class="pl-pend-time">${elapsedText(it.createdAt)}</span>
-            <button class="mini-btn pl-hist-more hidden" data-more>展开</button>
+            ${moreBtnHtml}
           </div>
         </div>
         <div class="pl-hist-acts">
@@ -3393,7 +3398,7 @@ function openPromptLab() {
           <p class="pl-hist-prompt">${esc(it.prompt || '')}</p>
           <div class="pl-hist-meta"><b class="pl-pend-badge fail">失败</b>
             <span class="pl-pend-stage">${esc(it.error || '出图失败')}</span>
-            <button class="mini-btn pl-hist-more hidden" data-more>展开</button></div>
+            ${moreBtnHtml}</div>
         </div>
         <div class="pl-hist-acts">
           <button class="mini-btn" data-retry>重试</button>
@@ -3412,7 +3417,8 @@ function openPromptLab() {
       if (!pendOpen.has(key)) return;
       const p = row.querySelector('.pl-hist-prompt');
       const more = row.querySelector('[data-more]');
-      if (p && more) { p.classList.add('open'); more.textContent = '收起'; }
+      // 展开着的行重画后也要留着「收起」，不然点不回折行态
+      if (p && more) { p.classList.add('open'); p.classList.remove('clamped'); more.classList.remove('hidden'); paintMoreBtn(more, true); }
     });
     bindPendingRows();
     markPromptOverflow(pendBox);
@@ -3447,9 +3453,8 @@ function openPromptLab() {
       if (!it) return;
       const more = row.querySelector('[data-more]');
       if (more) more.onclick = () => {
-        const p = row.querySelector('.pl-hist-prompt');
-        const open = p.classList.toggle('open');
-        more.textContent = open ? '收起' : '展开';
+        const open = !row.querySelector('.pl-hist-prompt').classList.contains('open');
+        setPromptOpen(row, open);
         const key = pid || fid;
         if (open) pendOpen.add(key); else pendOpen.delete(key);
       };
@@ -3758,13 +3763,72 @@ function openPromptLab() {
     });
   }
 
-  // 出图词默认铺三行，超出才给「展开」；页面藏起来时量不到高度，切到该页会再补一次
+  // 出图词默认铺三行，超出才给「展开全文」；页面藏起来时量不到高度，切到该页会再补一次
   function markPromptOverflow(root) {
     (root || hist).querySelectorAll('.pl-hist-prompt').forEach(p => {
       const more = p.parentElement.querySelector('[data-more]');
       if (!more || p.classList.contains('open')) return;
-      more.classList.toggle('hidden', p.scrollHeight - p.clientHeight < 2);
+      const over = p.scrollHeight - p.clientHeight >= 2;
+      more.classList.toggle('hidden', !over);
+      p.classList.toggle('clamped', over);   // 末尾渐隐，提示底下还有字
     });
+  }
+
+  // 展开 / 收起：文案、箭头、aria 一起翻，别只换字
+  function paintMoreBtn(more, open) {
+    more.classList.toggle('open', open);
+    more.setAttribute('aria-expanded', open ? 'true' : 'false');
+    more.title = open ? '收起这段出图词' : '展开整段出图词';
+    const txt = more.querySelector('.pl-more-txt');
+    if (txt) txt.textContent = open ? '收起' : '展开全文';
+  }
+
+  // 历史页是固定高度的滚动区，展开后内容只往下长：得自己找滚动容器，把新露出的那段滚进视野
+  function scrollParentOf(node) {
+    for (let n = node.parentElement; n; n = n.parentElement) {
+      const oy = getComputedStyle(n).overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && n.scrollHeight > n.clientHeight + 1) return n;
+    }
+    return null;
+  }
+
+  // 系统开了「减少动态效果」就别再滑，直接定位
+  const scrollOpt = () =>
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+
+  // 刚展开的块被容器下沿切掉了多少就滚多少——且不超过它自己长出来的高度，
+  // 免得一按展开把上面的内容整片甩出视野
+  function revealGrown(node, beforeHeight) {
+    const sc = scrollParentOf(node);
+    if (!sc) return;
+    const pane = sc.getBoundingClientRect();
+    const box = node.getBoundingClientRect();
+    const grown = Math.max(0, box.height - (beforeHeight || 0));
+    const cut = box.bottom - (pane.bottom - 10);
+    const delta = Math.min(cut, grown);
+    if (delta > 1) sc.scrollBy({ top: delta, behavior: scrollOpt() });
+  }
+
+  function setPromptOpen(row, open) {
+    const p = row.querySelector('.pl-hist-prompt');
+    const more = row.querySelector('[data-more]');
+    if (!p || p.classList.contains('open') === open) return;
+    const sc = scrollParentOf(row);
+    const before = row.getBoundingClientRect();
+    const pane = sc ? sc.getBoundingClientRect() : null;
+    p.classList.toggle('open', open);
+    // 折回去后重新量一次：内容没变，通常还得继续渐隐
+    p.classList.toggle('clamped', !open && p.scrollHeight - p.clientHeight >= 2);
+    if (more) paintMoreBtn(more, open);
+    if (!pane) return;
+    if (open) {
+      // 进行中 / 失败那几行是 sticky 钉在顶上的，滚容器也不会把它顶上来，别白滚一趟
+      if (!row.classList.contains('pl-pend')) revealGrown(row, before.height);
+    } else {
+      // 收起后行变矮，按钮可能被顶到可视区上方，跟着往回拉
+      const top = row.getBoundingClientRect().top;
+      if (top < pane.top + 8) sc.scrollBy({ top: top - (pane.top + 8), behavior: scrollOpt() });
+    }
   }
 
   // 历史按「批」显示：一次出多张的同一批合成一行（缩略图小网格），
@@ -3810,7 +3874,7 @@ function openPromptLab() {
         <div class="pl-hist-body">
           <p class="pl-hist-prompt">${esc(g.prompt || '（这张图没有记录出图词）')}</p>
           ${tags || n > 1 ? `<div class="pl-hist-tags">${tags}${n > 1 ? `<span class="pl-tag count">${n} 张</span>` : ''}</div>` : ''}
-          <div class="pl-hist-meta">${fmtWhen(g.createdAt)}${g.seed ? ` · seed ${g.seed}` : ''}${n > 1 ? ` · ${n} 张` : ''}<button class="mini-btn pl-hist-more hidden" data-more>展开</button></div>
+          <div class="pl-hist-meta">${fmtWhen(g.createdAt)}${g.seed ? ` · seed ${g.seed}` : ''}${n > 1 ? ` · ${n} 张` : ''}${moreBtnHtml}</div>
         </div>
         <div class="pl-hist-acts">
           <button class="mini-btn" data-info title="看这张（批）的完整出图参数与图片">详情</button>
@@ -3865,8 +3929,8 @@ function openPromptLab() {
     });
     const more = row.querySelector('[data-more]');
     if (more) more.onclick = () => {
-      const p = more.closest('.pl-hist-body').querySelector('.pl-hist-prompt');
-      more.textContent = p.classList.toggle('open') ? '收起' : '展开';
+      const p = row.querySelector('.pl-hist-prompt');
+      setPromptOpen(row, !p.classList.contains('open'));
     };
     const info = row.querySelector('[data-info]');
     if (info) info.onclick = e => {

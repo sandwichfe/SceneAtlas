@@ -985,16 +985,35 @@ mark.hl.on::before { color: #fff; }
 }
 .pl-hist-thumbs[data-count="1"] { grid-template-columns: 56px; }
 .pl-hist-body { flex: 1; min-width: 0; }
-/* 出图词默认铺三行，能整段选中复制；超出的给「展开」看全文 */
+/* 出图词默认铺三行，能整段选中复制；超出的给「展开全文」看全文 */
 .pl-hist-prompt {
   margin: 0; font-size: 12px; line-height: 1.5; color: var(--ink-2);
   font-family: var(--mono); word-break: break-word; white-space: pre-wrap;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
   cursor: text; user-select: text;
 }
-.pl-hist-prompt.open { display: block; overflow: visible; }
+/* 折起来的最后一行往下渐隐：不看按钮也知道底下还有字（别收太狠，末行还得能读） */
+.pl-hist-prompt.clamped:not(.open) {
+  -webkit-mask-image: linear-gradient(180deg, #000 70%, rgba(0, 0, 0, .28));
+  mask-image: linear-gradient(180deg, #000 70%, rgba(0, 0, 0, .28));
+}
+.pl-hist-prompt.open { display: block; overflow: visible; animation: plPromptIn .16s ease-out; }
+@keyframes plPromptIn { from { opacity: .45 } to { opacity: 1 } }
 .pl-hist-meta { display: flex; align-items: center; gap: 2px; margin-top: 3px; font-size: 11px; color: var(--muted); }
-.pl-hist-more { margin-left: 4px; color: var(--accent); }
+/* 展开 / 收起：做成带边框的胶囊 + 箭头，不再是一行不起眼的小字 */
+.pl-hist-more {
+  display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto;
+  margin-left: 6px; padding: 1px 7px 1px 6px;
+  border: 1px solid var(--line-2); border-radius: 99px;
+  background: var(--panel); color: var(--accent);
+  font-size: 11px; font-weight: 600; line-height: 15px;
+  transition: background .13s ease, border-color .13s ease, color .13s ease;
+}
+.pl-hist-more:hover { background: var(--accent-soft); border-color: var(--accent); }
+.pl-hist-more.open { color: var(--muted); }
+.pl-hist-more.open:hover { color: var(--accent); border-color: var(--accent); }
+.pl-more-caret { font-size: 9px; line-height: 1; transition: transform .18s ease; }
+.pl-hist-more.open .pl-more-caret { transform: rotate(180deg); }
 .pl-hist-acts { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
 .pl-hist-del:hover { background: #fdf3f2; color: var(--danger); }
 /* 网格视图：只切 class，行还是同一份 DOM（绑定不用重写）。
@@ -1230,6 +1249,8 @@ mark.hl.on::before { color: #fff; }
   .pl-skel-sweep { opacity: .35; transform: none; }
   .pl-queue-dot { animation: none; opacity: 1; }
   .pl-hist-row.flash { animation: none; background: var(--accent-soft); }
+  .pl-hist-prompt.open { animation: none; }
+  .pl-more-caret { transition: none; }
   .pl-fan-card { animation: none; transition: none; }
   .pl-fan:hover .pl-fan-card { --spread: 1; }
 }
@@ -1471,6 +1492,7 @@ mark.hl.on::before { color: #fff; }
   .btn { min-height: 34px; }
   .btn.sm { padding: 6px 10px; }
   .mini-btn { padding: 6px 8px; }
+  .pl-hist-more { margin-left: 8px; padding: 4px 9px 4px 8px; }
   .chip { padding: 5px 10px; }
   .view-switch button, .lang-switch button { padding: 6px 11px; }
   .snip-fab { padding: 8px 16px; font-size: 13px; }
