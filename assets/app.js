@@ -2991,7 +2991,6 @@ function openPromptLab() {
       <div class="mfield" style="flex:0 0 96px;"><label>高</label><input id="plH" type="number" step="64"></div>
       <div class="mfield"><label>工作流 · 模板库里的名字</label><select id="plWf"></select></div>
     </div>
-    <div class="note">点「出图」只是提交任务：它立刻出现在「出图历史」顶部（排队中 / 出图中），输入框清空，可以接着写下一条。「出图数量」大于 1 时同一份提示词连着出多张（种子逐张加一），历史里合成一行；尺寸和工作流只作用于这里的出图，不动「设置」里的全局值；选模板会连带用它的模型 / 步数 / CFG / 采样器。提示词原样送出，不拼风格词；出的图只进「出图历史」（全局一份，换作品也都在），不进分镜、不进选段配图。每张的比例 / 尺寸 / 模板 / 步数 / seed 会跟着图一起记进历史，行尾「参数」能回看，也能填回这一页重出。Ctrl / ⌘ + Enter 也能提交。</div>
     </div>
 
     <div class="set-pane" data-pane="hist">
@@ -3588,7 +3587,7 @@ function openPromptLab() {
           <div class="pl-hist-meta">${fmtWhen(g.createdAt)}${g.seed ? ` · seed ${g.seed}` : ''}${n > 1 ? ` · ${n} 张` : ''}<button class="mini-btn pl-hist-more hidden" data-more>展开</button></div>
         </div>
         <div class="pl-hist-acts">
-          <button class="mini-btn" data-info title="看这张（批）的完整出图参数">参数</button>
+          <button class="mini-btn" data-info title="看这张（批）的完整出图参数与图片">详情</button>
           <button class="mini-btn" data-copy title="复制出图词">复制</button>
           <button class="mini-btn" data-dl title="${n > 1 ? '下载这一批' : '下载原图'}">${n > 1 ? '全部下载' : '下载'}</button>
           <button class="mini-btn pl-hist-del" data-del title="${n > 1 ? '删除这一批' : '删除这张'}">✕</button>
@@ -3705,9 +3704,14 @@ function openPromptLab() {
     rows.push(['Seed', seedText]);
     rows.push(['出图时间', fmtWhen(g.createdAt)]);
     rows.push(['图片', n > 1 ? `${n} 张（同一批）` : '1 张']);
+    // 一批多张就摆成扇形（复用「最近出图」那套），缩略图省流量，点开才是原图
+    const fanList = g.images.map(im => ({ id: im.id, url: im.thumbUrl || im.url }));
+    const body = n > 1
+      ? fanHtml(fanList)
+      : `<img class="pl-detail-img" src="${first.url}" alt="这张图" title="点击看大图">`;
     const html = `
       <div class="pl-detail">
-        <img class="pl-detail-img" src="${first.url}" alt="这张图">
+        ${body}
         <p class="pl-detail-prompt">${esc(g.prompt || '（没有记录出图词）')}</p>
         ${hasParams ? '' : '<p class="note">这张是旧版本出的图，当时没有记录比例 / 模板 / 步数这些参数。</p>'}
         <dl class="pl-detail-rows">
@@ -3720,7 +3724,17 @@ function openPromptLab() {
     ];
     // 没参数快照就没什么可填的，别给一个只会带过提示词的按钮
     if (hasParams) btns.push({ text: '填回出图页', primary: true, act: () => useImageParams(g) });
-    openModal('出图参数', html, btns);
+    const box = openModal('出图参数', html, btns);
+
+    // 详情里的图也能点开预览：单张直接看大图，一批的扇形从点的那张起翻
+    const shots = g.images.map(im => ({ url: im.url, caption: g.prompt || '自定义出图' }));
+    box.querySelectorAll('.pl-fan-card').forEach(card => {
+      const i = g.images.findIndex(x => x.id === card.dataset.iid);
+      card.onclick = () => previewImages(shots, Math.max(0, i));
+    });
+    box.querySelectorAll('.pl-detail-img').forEach(img => {
+      img.onclick = () => previewImages(shots, 0);
+    });
   }
 
   // 把某一条的提示词 + 尺寸 + 模板带回到「出图」页，剩下的参数由模板自带的默认值补上

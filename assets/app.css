@@ -953,6 +953,7 @@ mark.hl.on::before { color: #fff; }
 .pl-detail-img {
   width: 100%; max-height: 44vh; object-fit: contain;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2);
+  cursor: zoom-in;   /* 详情里点一下能看大图 */
 }
 .pl-detail-prompt {
   margin: 0; padding: 8px 10px; max-height: 132px; overflow: auto;
