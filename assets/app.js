@@ -3663,13 +3663,13 @@ function openPromptLab() {
     submitTask(f.prompt, f.opts || {}, genBtn);
   }
 
-  // 提交任务：拿到 job id 就返回，不等出图。seed 传了就按这个种子重出（「同 seed 重出」用）
-  async function submitTask(prompt, opts, btn, seed) {
+  // 提交任务：拿到 job id 就返回，不等出图
+  async function submitTask(prompt, opts, btn) {
     const old = btn.textContent;
     btn.disabled = true;
     btn.textContent = '提交中…';
     try {
-      const job = await API.customGenerate({ prompt, seed: seed == null ? null : seed, opts });
+      const job = await API.customGenerate({ prompt, opts });
       const o = job.opts || {};
       optsOf.set(job.id, opts || {});
       rememberPrompt(prompt);
@@ -4045,10 +4045,8 @@ function openPromptLab() {
       { text: '关闭', act: closeModal },
       { text: '复制提示词', act: () => { copyText(g.prompt); } },
     ];
-    // 没参数快照就没什么可填的，别给一个只会带过提示词的按钮
-    if (hasParams) btns.push({ text: '填回出图页', primary: true, act: () => useImageParams(g) });
-    // 想复现某一张就得把种子带回去；「再来一张」是重随机，不能代替它
-    if (first && first.seed) btns.push({ text: '同 seed 重出', act: () => rerollWithSeed(g) });
+    // 把提示词（有快照就连尺寸 / 模板一起）填回出图页并跳过去，由用户自己决定怎么改
+    btns.push({ text: '填回出图页', primary: true, act: () => useImageParams(g) });
     const box = openModal('出图参数', html, btns);
 
     // 详情里的图也能点开预览：单张直接看大图，一批的网格从点的那张起翻
@@ -4062,16 +4060,6 @@ function openPromptLab() {
     });
   }
 
-  // 同 seed 重出：把这条的种子和参数原样再发一次，用于复现 / 微调后对比
-  function rerollWithSeed(g) {
-    const first = g ? g.images[0] : null;
-    if (!first || !first.seed) return;
-    const opts = Object.assign({}, replayOpts(first, null), { count: 1 });
-    closeModal();
-    switchTab('make');
-    submitTask(g.prompt || '', opts, genBtn, first.seed);
-  }
-
   // 把某一条的提示词 + 尺寸 + 模板带回到「出图」页，剩下的参数由模板自带的默认值补上
   function useImageParams(g) {
     const p = g.params || {};
@@ -4079,7 +4067,8 @@ function openPromptLab() {
     if (p.width) wIn.value = clampSize(p.width, 1024);
     if (p.height) hIn.value = clampSize(p.height, 576);
     sizePicker.mark();
-    wfSel.value = (p.workflowName && wfLib[p.workflowName]) ? p.workflowName : '';
+    // 没有模板名就沿用当前选中的，不要因为点一下就跳回默认模板
+    if (p.workflowName && wfLib[p.workflowName]) wfSel.value = p.workflowName;
     plCount = 1;
     markCount();
     rememberOpts();
@@ -4087,7 +4076,7 @@ function openPromptLab() {
     closeModal();
     switchTab('make');
     promptBox.focus();
-    toast('参数已带回出图页，点「出图」重出', 'ok');
+    toast(Object.keys(p).length ? '参数已带回出图页，点「出图」重出' : '提示词已带到出图页', 'ok');
   }
 
   // 「加载更多」按钮：还有下一张才露面，读取中改成文案
