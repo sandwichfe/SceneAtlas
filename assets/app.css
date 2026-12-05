@@ -77,6 +77,29 @@ button { cursor: pointer; }
 .proj-title:hover { border-color: var(--line); }
 .proj-title:focus { outline: none; border-color: var(--line-2); background: var(--panel-2); }
 .topbar-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.act-group { display: flex; gap: 8px; align-items: center; }
+/* 作用域分隔：左边是当前作品的动作，右边是全局入口，别混成一条 */
+.topbar-sep { width: 1px; height: 20px; background: var(--line-2); }
+
+/* 一级切换：作品（小说工作台）/ 出图台（不挂作品的提示词出图） */
+.mode-nav {
+  flex-shrink: 0; display: inline-flex; gap: 2px; padding: 2px;
+  border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel-2);
+}
+.mode-nav button {
+  border: none; background: transparent; color: var(--muted);
+  font-size: 12px; line-height: 1.4; padding: 4px 11px; border-radius: 6px;
+  white-space: nowrap; transition: .12s;
+}
+.mode-nav button:hover { color: var(--ink-2); }
+.mode-nav button.on {
+  background: var(--panel); color: var(--ink); font-weight: 600;
+  box-shadow: 0 1px 2px rgba(30,26,20,.14);
+}
+/* 出图台模式下，书名与「当前作品的动作」都不适用，收掉 */
+body.mode-studio .proj-title,
+body.mode-studio #workActions,
+body.mode-studio .topbar-sep { display: none; }
 
 /* 出图串语言切换：只影响最终提示词的拼装与展示，两份串都存着 */
 .lang-switch {
@@ -1070,28 +1093,50 @@ mark.hl.on::before { color: #fff; }
   .pl-fan:hover .pl-fan-card { --spread: 1; }
 }
 
-/* ---------- 自定义出图：整窗固定一块画布 ---------- */
-/* 切「出图 / 出图历史」时只换里面的内容：弹窗高度、tab 条位置都不动，
-   两页各自在框内滚动，不再出现「切一下窗口就长高/缩矮」的割裂感 */
-.modal.pl-modal { max-width: 760px; height: min(100%, 780px); }
-.modal.pl-modal .modal-body { overflow: hidden; gap: 10px; }
-.modal.pl-modal .set-pane { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+/* ---------- 出图台（一级视图） ---------- */
+/* 从弹窗改成页面：高度不再由遮罩决定，交给 .studio 撑满顶栏以下的区域 */
+.studio {
+  height: calc(100vh - var(--topbar-h));
+  height: calc(100dvh - var(--topbar-h));
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 16px 16px 0;
+  overflow: hidden;
+}
+.studio-head {
+  width: 100%; max-width: 760px; margin: 0 auto; flex: 0 0 auto;
+  display: flex; align-items: flex-start; gap: 12px;
+}
+.studio-title h2 { margin: 0; font-size: 15px; letter-spacing: .3px; }
+.studio-title p { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+.studio-title b { font-weight: 600; color: var(--ink-2); }
+.studio-head .btn { margin-left: auto; flex: 0 0 auto; }
+.studio-body { flex: 1 1 auto; min-height: 0; width: 100%; max-width: 760px; margin: 0 auto; padding-bottom: 16px; }
+
+/* 整块画布：切「出图 / 出图历史」时只换里面的内容，高度和 tab 条位置都不动 */
+.pl-shell {
+  height: 100%; display: flex; flex-direction: column; gap: 10px;
+  padding: 14px 16px 16px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.pl-shell .set-pane { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 /* 框不够高时让整页滚，别把里面的输入框/图片压扁 */
-.modal.pl-modal .set-pane > * { flex: 0 0 auto; }
-.modal.pl-modal .pl-last-img, .modal.pl-modal .pl-skel { flex: 0 0 auto; }
+.pl-shell .set-pane > * { flex: 0 0 auto; }
+.pl-shell .pl-last-img, .pl-shell .pl-skel { flex: 0 0 auto; }
 /* 出图页：提示词框吃掉剩余高度，写长串不用手动拖；没图时也不会留一大块空 */
-.modal.pl-modal .set-pane[data-pane="make"] .pl-direct {
+.pl-shell .set-pane[data-pane="make"] .pl-direct {
   flex: 1 1 auto; min-height: 116px; align-items: stretch;
 }
-.modal.pl-modal .pl-direct textarea { min-height: 0; resize: none; }
-.modal.pl-modal .pl-direct .btn { align-self: flex-end; }
+.pl-shell .pl-direct textarea { min-height: 0; resize: none; }
+.pl-shell .pl-direct .btn { align-self: flex-end; }
 /* 框内看结果，图和占位都比整页时收一档 */
-.modal.pl-modal .pl-last-img { max-height: 300px; }
-.modal.pl-modal .pl-fan { height: 206px; }
-.modal.pl-modal .pl-fan-card { height: 168px; }
-.modal.pl-modal .pl-skel { max-width: calc(300px * var(--pl-ratio, 1.7778)); }
+.pl-shell .pl-last-img { max-height: 300px; }
+.pl-shell .pl-fan { height: 206px; }
+.pl-shell .pl-fan-card { height: 168px; }
+.pl-shell .pl-skel { max-width: calc(300px * var(--pl-ratio, 1.7778)); }
 /* 历史页自己滚，加载更多跟着列表走 */
-.modal.pl-modal .pl-hist { min-height: 0; }
+.pl-shell .pl-hist { min-height: 0; }
 
 /* ---------- responsive ---------- */
 @media (max-width: 1240px) {
@@ -1146,24 +1191,40 @@ mark.hl.on::before { color: #fff; }
     background: var(--panel); border: 1px solid var(--line-2); border-radius: 10px;
     box-shadow: 0 14px 34px -18px rgba(30,26,20,.6); z-index: 45;
   }
-  /* 面板里按钮两列排 */
+  /* 面板里按钮两列排：作品组先铺满一行，全局的「设置」独占最后一行 */
+  .topbar.menu-open .act-group { flex: 1 1 100%; flex-wrap: wrap; gap: 6px; }
+  .topbar.menu-open .topbar-sep { display: none; }
   .topbar.menu-open .topbar-actions .btn {
     flex: 1 1 calc(50% - 3px);
     border-color: var(--line); background: var(--panel-2);   /* 面板里给浅边框，别只剩几个字 */
   }
+  .topbar.menu-open #btnSettings { flex: 1 1 100%; }
 
   /* 平板宽度下章头控件也容易挤，允许折行 */
   .bh-right { flex-wrap: wrap; gap: 8px; }
+
+  /* 出图台：平板宽度仍按一栏铺，别再套一层大留白 */
+  .studio { padding: 12px 12px 0; }
 }
 
 /* ---------- 手机端（≤720）：三栏立不住，改成「抽屉 + 单列 + 全屏详情」 ---------- */
 @media (max-width: 720px) {
   /* --- 顶栏再加个抽屉开关 --- */
-  .bname { font-size: 13px; }
   .drawer-btn {
     display: inline-flex; align-items: center; justify-content: center;
     min-width: 34px; min-height: 32px; padding: 4px 8px; font-size: 15px;
   }
+  /* 手机顶栏太窄：品牌只留方块标，给模式切换和书名腾位置 */
+  .bname { display: none; }
+  .mode-nav button { padding: 4px 9px; font-size: 11.5px; }
+  .proj-title { padding: 4px 6px; }
+
+  /* 出图台铺满：标题行瘦身，画布贴到屏幕边，滚动手感跟工作台一致 */
+  .studio { padding: 10px 10px 0; gap: 8px; }
+  .studio-title h2 { font-size: 14px; }
+  .studio-title p { display: none; }
+  .studio-body { padding-bottom: 10px; }
+  .pl-shell { border-radius: 10px; padding: 10px; }
 
   /* --- 手机上交给页面整体滚动 ---
      内部滚动容器（列表 / 正文）在移动浏览器里受地址栏收放、dvh 兼容影响，容易算错高度滚不动，

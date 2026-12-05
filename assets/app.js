@@ -27,6 +27,7 @@ const APP = {
   charScanSamples: [],  // 扫描用了哪几章，显示给用户看样本范围
   charScanAt: 0,        // 上次扫描的时间戳（库里那条记录的时间）
   charScanMin: 2,       // 扫描结果默认只显示出现 >= N 次的
+  mode: 'work',         // 一级视图：work=作品工作台 | studio=出图台（不挂作品）
 };
 
 const $ = s => document.querySelector(s);
@@ -2937,8 +2938,16 @@ async function copyText(text) {
 
 const CUSTOM_PAGE = 20;   // 出图历史一页多少条：后端分页给，滚到底再要下一页
 
+/* 出图台：一级视图，不是弹窗。只建一次，之后靠 setMode 切显示；
+   离开时停轮询，回来时重取历史（历史按作品存，换过书就要换一批看图）。 */
+let studioReady = false;
+let studioResume = null;   // 进入视图：刷新历史 + 接回进行中任务
+let studioPause = null;    // 离开视图：停掉 1s 的轮询
+
 function openPromptLab() {
-  const m = openModal('自定义出图', `
+  if (studioReady) return;
+  const m = el('div', 'pl-shell');
+  m.innerHTML = `
     <div class="set-tabs" id="plTabs">
       <button data-tab="make" class="on">出图</button>
       <button data-tab="hist">出图历史<span class="pl-tab-badge hidden" id="plHistBadge"></span></button>
@@ -2978,9 +2987,9 @@ function openPromptLab() {
       </div>
       <div id="plHistory" class="pl-hist"><div class="note">读取中…</div></div>
     </div>
-  `, [
-    { text: '关闭', act: closeModal },
-  ], 'pl-modal');
+  `;
+  $('#studioBody').appendChild(m);
+  studioReady = true;   // 建完才算建好：中途出错下次进来还能重建
 
   const promptBox = m.querySelector('#plPrompt');
   const genBtn = m.querySelector('#plGen');
@@ -3232,7 +3241,7 @@ function openPromptLab() {
     if (pendTimer) { clearInterval(pendTimer); pendTimer = null; }
   }
   function pendTickOnce() {
-    if (!document.body.contains(m)) { stopPendTimer(); return; }   // 弹窗关了就别再问后端
+    if (APP.mode !== 'studio') { stopPendTimer(); return; }   // 切回作品就别再问后端
     refreshPendRows();
     pendTick++;
     // 切到别的标签页时任务照样跑，只是没必要每个 tick 都问一次
@@ -3692,10 +3701,14 @@ function openPromptLab() {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); genBtn.click(); }
   };
 
-  loadHistory(true);   // 打开弹窗就取第一页历史，不用先出图才看得到
-  // 上次开着弹窗时提交的任务可能还在跑：捞回来接着显示（「点进去就是出图中」）
-  pollPending().then(() => { if (pendings.length) startPendTimer(); });
-  promptBox.focus();
+  // 进入视图时重取一页历史（换过作品、别处删过图都对得上），并接回还在跑的任务：
+  // 这样切出去再切回来，「出图中」那几条不会凭空消失
+  studioResume = () => {
+    Promise.resolve(loadHistory(true)).catch(() => { /* 取不到就留上一批，下次进来再试 */ });
+    pollPending().then(() => { if (pendings.length) startPendTimer(); });
+    promptBox.focus();   // 进来就能直接写提示词
+  };
+  studioPause = () => stopPendTimer();
 }
 
 /* ============ 设置 ============ */
@@ -4624,6 +4637,32 @@ function closeAllModals() {
   while (modalStack.length) closeModal();
 }
 
+/* ============ 一级视图：作品 / 出图台 ============ */
+/* 两个视图共用一条顶栏：作品相关的按钮挂在 #workActions 上，出图台模式下整组收掉，
+   书名输入框同理；全局的「设置」留在原地。出图台第一次进入才建 DOM。 */
+function setMode(mode) {
+  mode = mode === 'studio' ? 'studio' : 'work';
+  if (APP.mode === mode) return;
+  APP.mode = mode;
+  document.body.classList.toggle('mode-studio', mode === 'studio');
+  const nav = $('#modeNav');
+  if (nav) nav.querySelectorAll('button[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+  const layout = $('.layout');
+  if (layout) layout.classList.toggle('hidden', mode === 'studio');
+  const studio = $('#studioView');
+  if (studio) studio.classList.toggle('hidden', mode !== 'studio');
+  closeMoreMenu();
+  closeDrawer();
+  if (mode === 'studio') {
+    openPromptLab();   // 已建过就直接返回，只切显示
+    const name = $('#studioBookName');
+    if (name) name.textContent = APP.book ? APP.book.title : '未命名作品';
+    if (studioResume) studioResume();   // 首次进入在这里取历史 / 接回任务
+  } else if (studioPause) {
+    studioPause();     // 回到作品就把 1s 的轮询停掉，别在后台空转
+  }
+}
+
 /* ---- 手机端浮层：章节抽屉 / 顶栏「更多」菜单（桌面这俩按钮是隐藏的，调了也没副作用） ---- */
 const PHONE_MQ = window.matchMedia('(max-width: 720px)');
 
@@ -4675,14 +4714,19 @@ function bind() {
   });
 
 
+  // 一级视图切换：作品 / 出图台
+  $('#modeNav').onclick = e => {
+    const btn = e.target.closest('button[data-mode]');
+    if (btn) setMode(btn.dataset.mode);
+  };
+  $('#studioBack').onclick = () => setMode('work');
+
   $('#btnImport').onclick = openImport;
-  $('#btnBooks').onclick = openBooks;
   $('#sideBook').onclick = openBooks;
   $('#btnChars').onclick = openCharacters;
   $('#btnSettings').onclick = openSettings;
   $('#btnExport').onclick = exportProject;
   $('#btnExtractAll').onclick = extractAll;
-  $('#btnPromptLab').onclick = openPromptLab;
   $('#btnPrevCh').onclick = () => jumpChapter(-1);
   $('#btnNextCh').onclick = () => jumpChapter(1);
   $('#btnSearch').onclick = openSearch;

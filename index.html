@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>场景绘卷</title>
-<link rel="stylesheet" href="assets/app.css?v=31">
+<link rel="stylesheet" href="assets/app.css?v=32">
 </head>
 <body>
 
@@ -17,16 +17,24 @@
     <span class="bsub">小说 · 章节 · 分镜 · 成图</span>
     <span class="ver">v2.0</span>
   </div>
+  <!-- 一级切换：作品 = 小说工作台；出图台 = 不挂任何作品的提示词出图 -->
+  <nav id="modeNav" class="mode-nav" title="切换工作台 / 出图台">
+    <button data-mode="work" class="on">作品</button>
+    <button data-mode="studio" title="不挂分镜、不挂原文，写提示词直接出图">出图台</button>
+  </nav>
   <input id="projTitle" class="proj-title" placeholder="未命名作品" value="">
   <div class="topbar-actions">
-    <button id="btnSearch" class="btn ghost" title="在全书正文里找词">搜索</button>
-    <button id="btnBooks" class="btn ghost" title="切换 / 管理已导入的小说">作品库<span id="bookCount" class="bk-badge"></span></button>
-    <button id="btnImport" class="btn">导入小说</button>
-    <button id="btnExtractAll" class="btn">批量抽场景</button>
-    <button id="btnPromptLab" class="btn ghost" title="写一条出图提示词直接出图，出的图存进「出图历史」">自定义出图</button>
-    <button id="btnChars" class="btn ghost">角色库</button>
-    <button id="btnSettings" class="btn ghost">设置</button>
-    <button id="btnExport" class="btn ghost">导出</button>
+    <!-- 当前作品的动作：没有作品时这些按钮都该禁用 -->
+    <div id="workActions" class="act-group">
+      <button id="btnSearch" class="btn ghost" title="在全书正文里找词">搜索</button>
+      <button id="btnImport" class="btn" title="导入 txt，或直接粘贴正文">导入小说</button>
+      <button id="btnExtractAll" class="btn" title="把当前作品的每一章都拆成分镜">批量抽场景</button>
+      <button id="btnChars" class="btn ghost">角色库</button>
+      <button id="btnExport" class="btn ghost" title="把当前作品的章节 / 分镜 / 角色导出成 JSON">导出</button>
+    </div>
+    <span class="topbar-sep" aria-hidden="true"></span>
+    <!-- 全局：不随作品变，设置里是语言模型 / 画风 / 出图后端 -->
+    <button id="btnSettings" class="btn ghost" title="全局设置：语言模型 / 画风 / 出图后端">⚙ 设置</button>
   </div>
   <!-- 手机端：把上面那排按钮收进这里（桌面隐藏） -->
   <button id="btnMore" class="btn ghost more-btn" title="更多操作">···</button>
@@ -41,6 +49,7 @@
       <span class="sb-label">当前作品</span>
       <span class="sb-row">
         <span class="sb-name" id="sideBookName">未命名作品</span>
+        <span id="bookCount" class="bk-badge"></span>
         <span class="sb-more">切换 ▾</span>
       </span>
     </button>
@@ -161,6 +170,18 @@
   </aside>
 </main>
 
+<!-- 出图台：一级视图，和作品数据无关。历史仍按当前作品留档，所以这里显示书名 -->
+<section id="studioView" class="studio hidden">
+  <div class="studio-head">
+    <div class="studio-title">
+      <h2>出图台</h2>
+      <p>不挂分镜、不挂原文，写一条提示词直接出图。出图历史跟着当前作品走：<b id="studioBookName">未命名作品</b></p>
+    </div>
+    <button id="studioBack" class="btn ghost sm">返回作品</button>
+  </div>
+  <div id="studioBody" class="studio-body"></div>
+</section>
+
 <div id="modalRoot"></div>
 <div id="toastRoot" class="toast-root"></div>
 
@@ -175,6 +196,6 @@
 <script src="assets/store.js?v=7"></script>
 <script src="assets/split.js?v=3"></script>
 <script src="assets/api.js?v=13"></script>
-<script src="assets/app.js?v=38"></script>
+<script src="assets/app.js?v=39"></script>
 </body>
 </html>
