@@ -15,6 +15,11 @@ REF_DIR = os.path.join(DATA_DIR, 'refs')
 DB_PATH = os.path.join(DATA_DIR, 'app.db')
 SETTINGS_PATH = os.path.join(DATA_DIR, 'settings.json')
 
+# 出图台（自定义出图）的历史是全局的，不属于任何一本作品。
+# 这批图用一个假 book_id 落库：既不会被「当前作品」过滤掉，
+# 也不会在删作品时被连带删掉（delete_book 按真实 book_id 删）。
+STUDIO_BOOK = 'studio'
+
 for d in (DATA_DIR, IMG_DIR, THUMB_DIR, REF_DIR):
     os.makedirs(d, exist_ok=True)
 
@@ -183,7 +188,7 @@ def init():
         # 别名：同一个人的其它称呼（"阿奕""林医生"），只用于检索出场位置与频次统计
         _ensure_cols(c, 'characters', ('prompt_zh', 'aliases'))
         # 选段配图：图片与任务都要能挂到 snip 上，和场景二选一；
-        # 图片来源：scene=分镜 / snip=选段配图 / custom=自定义出图（不挂场景也不挂选段，只按作品留历史）
+        # 图片来源：scene=分镜 / snip=选段配图 / custom=出图台（不挂场景也不挂选段，历史全局共用）
         _ensure_cols(c, 'images', ('snip_id', 'kind'))
         c.execute('CREATE INDEX IF NOT EXISTS idx_images_snip ON images(snip_id)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_images_kind ON images(kind)')
@@ -218,6 +223,10 @@ def init():
                                   ('world', 'TEXT')))
         c.execute('CREATE INDEX IF NOT EXISTS idx_books_hash ON books(source_hash)')
         _ensure_book(c)
+        # 出图历史改成全局后：早年挂在各作品下的自定义出图收回到 STUDIO_BOOK，
+        # 这样换作品、删作品都不再影响这批图
+        c.execute("UPDATE images SET book_id=? WHERE kind='custom' AND (book_id IS NULL OR book_id<>?)",
+                  (STUDIO_BOOK, STUDIO_BOOK))
 
 
 def _ensure_book(c):
@@ -934,7 +943,8 @@ def add_image(rec):
              json.dumps(rec.get('meta') or {}, ensure_ascii=False), kind),
         )
         r = c.execute('SELECT * FROM images WHERE id=?', (rec['id'],)).fetchone()
-    touch_book(bid)
+    if bid != STUDIO_BOOK:   # 全局出图历史不属于任何作品，不去动作品的 updated_at
+        touch_book(bid)
     return image_out(r)
 
 
@@ -963,12 +973,18 @@ def list_images(scene_id=None, snip_id=None, kind=None):
 def page_images(kind=None, offset=0, limit=20):
     """图库按时间倒序分页：回这一页的图 + 总数，前端滚到底再要下一页。
 
+    自定义出图（kind='custom'）是出图台的全局历史，不按当前作品过滤：
+    换哪本书都能看到同一份出图记录。其余图仍按作品隔离。
+
     排序后面再挂 id 兜底：同一毫秒落库的两张图顺序才稳定，翻页不会重样或漏张。
     """
-    where, args = 'book_id=?', [current_book_id()]
-    if kind:
-        where += ' AND kind=?'
-        args.append(kind)
+    if kind == 'custom':
+        where, args = "kind='custom'", []
+    else:
+        where, args = 'book_id=?', [current_book_id()]
+        if kind:
+            where += ' AND kind=?'
+            args.append(kind)
     with conn() as c:
         total = c.execute('SELECT COUNT(*) FROM images WHERE ' + where, args).fetchone()[0]
         rows = c.execute(

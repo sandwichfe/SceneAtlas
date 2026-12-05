@@ -2939,7 +2939,7 @@ async function copyText(text) {
 const CUSTOM_PAGE = 20;   // 出图历史一页多少条：后端分页给，滚到底再要下一页
 
 /* 出图台：一级视图，不是弹窗。只建一次，之后靠 setMode 切显示；
-   离开时停轮询，回来时重取历史（历史按作品存，换过书就要换一批看图）。 */
+   离开时停轮询，回来时重取历史（历史是全局的，不跟作品走）。 */
 let studioReady = false;
 let studioResume = null;   // 进入视图：刷新历史 + 接回进行中任务
 let studioPause = null;    // 离开视图：停掉 1s 的轮询
@@ -2976,7 +2976,7 @@ function openPromptLab() {
       <div class="mfield" style="flex:0 0 96px;"><label>高</label><input id="plH" type="number" step="64"></div>
       <div class="mfield"><label>工作流 · 模板库里的名字</label><select id="plWf"></select></div>
     </div>
-    <div class="note">点「出图」只是提交任务：它立刻出现在「出图历史」顶部（排队中 / 出图中），输入框清空，可以接着写下一条。「出图数量」大于 1 时同一份提示词连着出多张（种子逐张加一），历史里合成一行；尺寸和工作流只作用于这里的出图，不动「设置」里的全局值；选模板会连带用它的模型 / 步数 / CFG / 采样器。提示词原样送出，不拼风格词；出的图只留在本作品的「出图历史」，不进分镜、不进选段配图。Ctrl / ⌘ + Enter 也能提交。</div>
+    <div class="note">点「出图」只是提交任务：它立刻出现在「出图历史」顶部（排队中 / 出图中），输入框清空，可以接着写下一条。「出图数量」大于 1 时同一份提示词连着出多张（种子逐张加一），历史里合成一行；尺寸和工作流只作用于这里的出图，不动「设置」里的全局值；选模板会连带用它的模型 / 步数 / CFG / 采样器。提示词原样送出，不拼风格词；出的图只进「出图历史」（全局一份，换作品也都在），不进分镜、不进选段配图。Ctrl / ⌘ + Enter 也能提交。</div>
     </div>
 
     <div class="set-pane" data-pane="hist">
@@ -3701,7 +3701,7 @@ function openPromptLab() {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); genBtn.click(); }
   };
 
-  // 进入视图时重取一页历史（换过作品、别处删过图都对得上），并接回还在跑的任务：
+  // 进入视图时重取一页历史（别处删过图、上次离开后又出的图都对得上），并接回还在跑的任务：
   // 这样切出去再切回来，「出图中」那几条不会凭空消失
   studioResume = () => {
     Promise.resolve(loadHistory(true)).catch(() => { /* 取不到就留上一批，下次进来再试 */ });
@@ -4655,8 +4655,6 @@ function setMode(mode) {
   closeDrawer();
   if (mode === 'studio') {
     openPromptLab();   // 已建过就直接返回，只切显示
-    const name = $('#studioBookName');
-    if (name) name.textContent = APP.book ? APP.book.title : '未命名作品';
     if (studioResume) studioResume();   // 首次进入在这里取历史 / 接回任务
   } else if (studioPause) {
     studioPause();     // 回到作品就把 1s 的轮询停掉，别在后台空转

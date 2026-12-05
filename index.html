@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>场景绘卷</title>
-<link rel="stylesheet" href="assets/app.css?v=32">
+<link rel="stylesheet" href="assets/app.css?v=33">
 </head>
 <body>
 
@@ -170,12 +170,12 @@
   </aside>
 </main>
 
-<!-- 出图台：一级视图，和作品数据无关。历史仍按当前作品留档，所以这里显示书名 -->
+<!-- 出图台：一级视图，和作品数据无关，出图历史也是全局的 -->
 <section id="studioView" class="studio hidden">
   <div class="studio-head">
     <div class="studio-title">
       <h2>出图台</h2>
-      <p>不挂分镜、不挂原文，写一条提示词直接出图。出图历史跟着当前作品走：<b id="studioBookName">未命名作品</b></p>
+      <p>不挂分镜、不挂原文、也不属于任何作品：写一条提示词直接出图，出图历史全局一份，换书也都在</p>
     </div>
     <button id="studioBack" class="btn ghost sm">返回作品</button>
   </div>
@@ -196,6 +196,6 @@
 <script src="assets/store.js?v=7"></script>
 <script src="assets/split.js?v=3"></script>
 <script src="assets/api.js?v=13"></script>
-<script src="assets/app.js?v=39"></script>
+<script src="assets/app.js?v=40"></script>
 </body>
 </html>

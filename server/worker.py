@@ -236,8 +236,9 @@ async def run_job(job):
                            chapter_id=(snip or {}).get('chapterId'))
                 db.add_image(rec)
             elif job.get('kind') == 'custom':
-                # 自定义出图：不挂场景也不挂选段，只按作品留一份历史，和两套配图完全分开
-                rec['kind'] = 'custom'
+                # 出图台：不挂场景也不挂选段，历史是全局的（STUDIO_BOOK），
+                # 和两套配图完全分开，换作品也看得到同一份出图记录
+                rec.update(kind='custom', book_id=db.STUDIO_BOOK)
                 db.add_image(rec)
             else:
                 scene = db.get_scene(job['sceneId'])

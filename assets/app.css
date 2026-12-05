@@ -1108,7 +1108,6 @@ mark.hl.on::before { color: #fff; }
 }
 .studio-title h2 { margin: 0; font-size: 15px; letter-spacing: .3px; }
 .studio-title p { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
-.studio-title b { font-weight: 600; color: var(--ink-2); }
 .studio-head .btn { margin-left: auto; flex: 0 0 auto; }
 .studio-body { flex: 1 1 auto; min-height: 0; width: 100%; max-width: 760px; margin: 0 auto; padding-bottom: 16px; }
 
