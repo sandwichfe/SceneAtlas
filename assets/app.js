@@ -41,11 +41,23 @@ const el = (tag, cls, html) => {
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const uid = p => p + '_' + Math.random().toString(36).slice(2, 10);
 
-function toast(msg, kind) {
-  const t = el('div', 'toast' + (kind ? ' ' + kind : ''), esc(msg));
+/* toast：action 传 { text, fn } 时多一个可点的按钮（撤销这类操作要用），
+   带按钮的 toast 活得久一点，并且要把 pointer-events 打开才点得到 */
+function toast(msg, kind, action) {
+  const t = el('div', 'toast' + (kind ? ' ' + kind : '') + (action ? ' has-act' : ''), esc(msg));
   $('#toastRoot').appendChild(t);
-  setTimeout(() => { t.style.opacity = '0'; t.style.transition = 'opacity .25s'; }, 2600);
-  setTimeout(() => t.remove(), 2950);
+  if (action) {
+    const btn = el('button', 'toast-act', esc(action.text || '撤销'));
+    btn.onclick = () => {
+      if (action.fn) action.fn();
+      t.remove();
+    };
+    t.appendChild(btn);
+  }
+  const life = action ? 6000 : 2600;
+  setTimeout(() => { t.style.opacity = '0'; t.style.transition = 'opacity .25s'; }, life);
+  setTimeout(() => t.remove(), life + 350);
+  return t;   // 需要提前收掉的调用方自己 remove
 }
 
 /* 设置以后端为准（密钥不出服务端），这里只保留一份结构兜底 */
@@ -2965,38 +2977,65 @@ function openPromptLab() {
   m.innerHTML = `
     <div class="set-tabs" id="plTabs">
       <button data-tab="make" class="on">出图</button>
-      <button data-tab="hist">出图历史<span class="pl-tab-badge hidden" id="plHistBadge"></span></button>
+      <button data-tab="hist">出图历史</button>
     </div>
 
     <div class="set-pane on" data-pane="make">
     <div id="plQueue" class="pl-queue hidden"></div>
+    <div id="plSkel" class="pl-skel-wrap hidden"></div>
     <div id="plLast" class="pl-last hidden"></div>
     <div class="pl-direct">
       <textarea id="plPrompt" rows="7" spellcheck="false" placeholder="例：cinematic still, a lone woman on a rainy rooftop at night, neon reflections, 35mm"></textarea>
-      <button id="plGen" class="btn primary">出图</button>
-    </div>
-    <div class="mrow">
-      <div class="mfield" style="flex:0 0 168px;"><label>尺寸档位 · 按总像素算</label>
-        <div class="chip-picker" id="plTier"><button class="chip" data-edge="1024">1K</button><button class="chip" data-edge="2048">2K</button><button class="chip" data-edge="4096">4K</button></div>
-      </div>
-      <div class="mfield"><label>画面比例</label>
-        <div class="chip-picker" id="plRatio">${SIZE_RATIOS.map(k => `<button class="chip" data-ratio="${k}">${k}</button>`).join('')}</div>
-      </div>
-      <div class="mfield" style="flex:0 0 116px;"><label>出图数量</label>
-        <div class="chip-picker" id="plCount"><button class="chip" data-count="1">1</button><button class="chip" data-count="2">2</button><button class="chip" data-count="4">4</button></div>
+      <div class="pl-prompt-foot">
+        <span class="pl-kbd">Ctrl / ⌘ + Enter</span>
+        <button id="plGen" class="btn primary pl-gen">出图</button>
       </div>
     </div>
-    <div class="mrow">
-      <div class="mfield" style="flex:0 0 96px;"><label>宽</label><input id="plW" type="number" step="64"></div>
-      <div class="mfield" style="flex:0 0 96px;"><label>高</label><input id="plH" type="number" step="64"></div>
-      <div class="mfield"><label>工作流 · 模板库里的名字</label><select id="plWf"></select></div>
+    <div id="plIdeas" class="pl-ideas">
+      <button class="pl-idea" data-idea="cinematic still, rainy neon street, a lone woman under an umbrella, 35mm">雨夜霓虹 · 独行</button>
+      <button class="pl-idea" data-idea="misty ancient temple at dawn, dark tiled eaves, ink-wash minimal, soft fog">古寺晨雾 · 水墨</button>
+      <button class="pl-idea" data-idea="product shot of a ceramic teapot, soft studio light, seamless beige backdrop">陶壶 · 静物棚拍</button>
+      <button class="pl-idea" data-idea="isometric diorama of a tiny bookshop, warm lamps, autumn leaves, high detail">微缩书店 · 等距</button>
+    </div>
+    <div class="pl-params">
+      <div class="chip-picker pl-ratio" id="plRatio">${SIZE_RATIOS.map(k => {
+        const [a, b] = k.split(':').map(Number);
+        const r = a / b;
+        const iw = r >= 1 ? 20 : 20 * r;
+        const ih = r >= 1 ? 20 / r : 20;
+        return `<button class="chip ratio-chip" data-ratio="${k}" title="${k} 构图">
+          <i style="width:${iw.toFixed(1)}px;height:${ih.toFixed(1)}px"></i><span>${k}</span></button>`;
+      }).join('')}</div>
+
+      <button id="plSummary" class="pl-summary" title="展开分辨率 / 数量 / 工作流">
+        <span id="plSummaryText"></span><span class="pl-sum-caret">▾</span>
+      </button>
+
+      <div id="plMore" class="pl-more hidden">
+        <div class="mrow">
+          <div class="mfield" style="flex:1 1 140px;min-width:0"><label>分辨率 · 按总像素算</label>
+            <div class="chip-picker" id="plTier"><button class="chip" data-edge="1024">1K</button><button class="chip" data-edge="2048">2K</button><button class="chip" data-edge="4096">4K</button></div>
+          </div>
+          <div class="mfield" style="flex:0 0 116px;"><label>一次出几张</label>
+            <div class="chip-picker" id="plCount"><button class="chip" data-count="1">1</button><button class="chip" data-count="2">2</button><button class="chip" data-count="4">4</button></div>
+          </div>
+        </div>
+        <div class="mrow">
+          <div class="mfield" style="flex:0 0 96px;"><label>宽</label><input id="plW" type="number" step="64"></div>
+          <div class="mfield" style="flex:0 0 96px;"><label>高</label><input id="plH" type="number" step="64"></div>
+          <div class="mfield"><label>工作流模板</label><select id="plWf"></select></div>
+        </div>
+        <p class="pl-size-note">宽高按 64 对齐，范围 256–2048；改完自动重算档位。</p>
+      </div>
     </div>
     </div>
 
     <div class="set-pane" data-pane="hist">
+      <div id="plStageSlot" class="pl-stage-slot"></div>
       <div id="plPending" class="pl-pending hidden"></div>
       <div class="pl-hist-head">
         <span id="plHistCount" class="pl-hist-count"></span>
+        <button id="plHistView" class="mini-btn" title="在列表和网格之间切换">网格</button>
         <button id="plHistMore" class="mini-btn hidden">加载更多</button>
       </div>
       <div id="plHistory" class="pl-hist"><div class="note">读取中…</div></div>
@@ -3011,10 +3050,17 @@ function openPromptLab() {
   const histMore = m.querySelector('#plHistMore');
   const histCount = m.querySelector('#plHistCount');
   const histPane = m.querySelector('.set-pane[data-pane="hist"]');
+  const makePane = m.querySelector('.set-pane[data-pane="make"]');
   const lastBox = m.querySelector('#plLast');
+  const skelBox = m.querySelector('#plSkel');          // 结果位：出图中放骨架，失败放重试卡
+  const stageSlot = m.querySelector('#plStageSlot');   // 宽屏时结果位的落点（右栏顶部）
   const pendBox = m.querySelector('#plPending');       // 历史页顶部：进行中 / 失败的任务行
   const queueBar = m.querySelector('#plQueue');        // 出图页顶部：出图中 / 排队中的一条提示
-  const histBadge = m.querySelector('#plHistBadge');   // tab 上的进行中角标
+  const histViewBtn = m.querySelector('#plHistView');  // 历史：列表 / 网格切换
+  const ideasBox = m.querySelector('#plIdeas');        // 提示词框空着时的示例词
+  const sumBtn = m.querySelector('#plSummary');        // 参数摘要：点开才露出档位 / 数量 / 模板
+  const sumText = m.querySelector('#plSummaryText');
+  const moreBox = m.querySelector('#plMore');
   let histImgs = [];        // 已取到的出图历史：最新出的在前
   let histTotal = 0;        // 后端报的总数，用来判断还有没有下一页
   let histLoading = false;  // 正在取页，挡住滚动 / 按钮的重复请求
@@ -3085,6 +3131,88 @@ function openPromptLab() {
   markCount();
   [wfSel, wIn, hIn].forEach(el => el.addEventListener('change', rememberOpts));
 
+  /* ---------- 参数摘要 / 宽高对齐 / 示例词 / 提示词历史 ---------- */
+
+  // 摘要条：不展开也能看清「多少像素、几张、哪套模板」
+  function paintSummary() {
+    const w = +wIn.value || 0;
+    const h = +hIn.value || 0;
+    const bits = [];
+    if (w > 0 && h > 0) bits.push(`${w} × ${h}`);
+    const r = litRatio();
+    if (r) bits.push(r);
+    bits.push(`${plCount} 张`);
+    bits.push(wfSel.value || '跟随设置');
+    sumText.textContent = bits.join(' · ');
+  }
+  sumBtn.onclick = () => {
+    const hidden = moreBox.classList.toggle('hidden');
+    sumBtn.classList.toggle('open', !hidden);
+    sumBtn.title = hidden ? '展开分辨率 / 数量 / 工作流' : '收起参数';
+  };
+
+  // 宽高失焦就对齐到 64 并钳进范围：别等点「出图」才悄悄把 5000 改成 2048
+  [wIn, hIn].forEach(el => el.addEventListener('blur', () => {
+    const v = clampSize(el.value, el === wIn ? 1024 : 576);
+    if (String(v) !== el.value) el.value = v;
+    sizePicker.mark();
+    rememberOpts();
+    paintSummary();
+  }));
+  [wIn, hIn].forEach(el => el.addEventListener('input', paintSummary));
+  wfSel.addEventListener('change', paintSummary);
+  // chip 的 onclick 挂在按钮上，冒泡到容器时值已经改好了
+  ['#plTier', '#plRatio', '#plCount'].forEach(sel =>
+    m.querySelector(sel).addEventListener('click', paintSummary));
+  paintSummary();
+
+  // 示例词：框空着才露面，点一下填进去；填完就收起来，不挡视线
+  function syncIdeas() {
+    ideasBox.classList.toggle('hidden', !!promptBox.value.trim());
+  }
+  ideasBox.querySelectorAll('[data-idea]').forEach(b => {
+    b.onclick = () => {
+      promptBox.value = b.dataset.idea;
+      promptBox.focus();
+      promptBox.setSelectionRange(promptBox.value.length, promptBox.value.length);
+      syncIdeas();
+    };
+  });
+  syncIdeas();
+
+  // 提示词历史：↑ 调出上一条，再按继续往前翻，↓ 往回收；只存最近 20 条
+  const PH_KEY = 'sa.promptHist';
+  let promptHist = [];
+  try {
+    promptHist = (JSON.parse(localStorage.getItem(PH_KEY) || '[]') || []).filter(x => typeof x === 'string');
+  } catch (e) { promptHist = []; }
+  let phIdx = -1;
+  function rememberPrompt(p) {
+    const t = String(p || '').trim();
+    if (!t) return;
+    promptHist = [t].concat(promptHist.filter(x => x !== t)).slice(0, 20);
+    phIdx = -1;
+    try { localStorage.setItem(PH_KEY, JSON.stringify(promptHist)); } catch (e) { /* 隐私模式 */ }
+  }
+  // 用户自己动手改了框里的字，就把「翻历史」的游标收掉
+  promptBox.addEventListener('input', () => { phIdx = -1; syncIdeas(); });
+
+  // 历史列表 / 网格：只切 class，行还是同一份 DOM，绑定不用重写
+  let histView = 'list';
+  try { histView = localStorage.getItem('sa.histView') === 'grid' ? 'grid' : 'list'; } catch (e) { /* 忽略 */ }
+  function applyHistView() {
+    hist.classList.toggle('grid', histView === 'grid');
+    histViewBtn.textContent = histView === 'grid' ? '列表' : '网格';
+    histViewBtn.title = histView === 'grid' ? '切回列表' : '切成网格看图';
+  }
+  histViewBtn.onclick = () => {
+    histView = histView === 'grid' ? 'list' : 'grid';
+    try { localStorage.setItem('sa.histView', histView); } catch (e) { /* 忽略 */ }
+    applyHistView();
+    if (histImgs.length) paintHistory(histImgs, false);
+  };
+  applyHistView();
+
   // 分页切换：只切显示，两页的元素一直都在
   const plTabs = m.querySelector('#plTabs');
   function switchTab(name) {
@@ -3101,6 +3229,30 @@ function openPromptLab() {
     b.onclick = () => switchTab(b.dataset.tab);
   });
 
+  /* 宽屏改成「左控制 / 右结果 + 历史」双栏，窄屏仍用两个 tab 切。
+     「最近出图」和骨架卡在两种布局里是同一份 DOM：断点变化时整体搬位置，
+     图片、展开态、按钮绑定都不会丢，不用维护两套。 */
+  const wideMQ = window.matchMedia('(min-width: 1024px)');
+  const studioBody = m.closest('.studio-body');
+  const studioView = m.closest('.studio');
+  const studioHead = studioView ? studioView.querySelector('.studio-head') : null;
+  function applyWide() {
+    const wide = wideMQ.matches;
+    m.classList.toggle('wide', wide);
+    if (studioBody) studioBody.classList.toggle('wide', wide);
+    if (studioHead) studioHead.style.maxWidth = wide ? '1160px' : '';   // 标题行跟着画布一起变宽
+    if (wide) {
+      stageSlot.append(skelBox, lastBox);
+    } else {
+      const direct = m.querySelector('.pl-direct');
+      makePane.insertBefore(skelBox, direct);
+      makePane.insertBefore(lastBox, direct);
+      stageSlot.replaceChildren();
+    }
+  }
+  applyWide();
+  if (wideMQ.addEventListener) wideMQ.addEventListener('change', applyWide);
+
   // 下载原图：文件名带上 seed，事后回看参数时好对
   function downloadImg(im) {
     const a = document.createElement('a');
@@ -3116,9 +3268,9 @@ function openPromptLab() {
   let lastIds = new Set();      // 「最近出图」卡上的图片 id（一批多张时不止一个）
   let pendings = [];            // 后端还没跑完的任务，最新在前
   let pendFails = [];           // 失败留痕：等用户重试或收起，别只弹一个会自己消失的 toast
-  let pendTimer = null;         // 1s 一次：刷新已用时 + 轮询任务状态
-  let pendTick = 0;
+  let pendTimer = null;         // 下一次轮询的句柄（前台 2s / 后台 10s）
   let pollBusy = false;         // 上一轮还没回来就别叠着发（后端慢的时候）
+  let studioActive = false;     // 视图是否在前台：轮询只认它，不认 APP.mode（以后抽独立页只改这一处）
   let logWatch = null;          // 日志面板只有一个，同一时刻只挂一个任务
   let logWatchJob = '';         // 当前日志面板在看哪个任务
   const optsOf = new Map();     // job id / image id -> 本次的尺寸与工作流参数（「再来一张」原样重发）
@@ -3132,6 +3284,69 @@ function openPromptLab() {
   const pendStageText = it => it.status === 'queued'
     ? ('排队中' + (it.waiting > 0 ? ` · 前面还有 ${it.waiting} 个` : ''))
     : (it.stage || '出图中');
+
+  /* ---------- 结果位：出图中放骨架，失败放重试卡 ----------
+     CSS 里的 .pl-skel 本来就是干这个的（按 --pl-ratio 占位 + 扫光 + 转圈），之前一直没接线。
+     提交后立刻按本次宽高比占住位置，出完由 paintLast 在原位换成真图，列表不会跳。 */
+  let skelRatio = '';   // 当前骨架对应的比例：只有比例变了才重建 DOM，扫光动画不会每秒从头来
+
+  function paintStage() {
+    if (!pendings.length && !pendFails.length) {
+      if (!skelBox.classList.contains('hidden')) {   // 每秒都会被调到，没变化就别碰 DOM
+        skelBox.classList.add('hidden');
+        skelBox.innerHTML = '';
+        skelRatio = '';
+        skelBox.dataset.fid = '';
+      }
+      return;
+    }
+    if (!pendings.length) { paintStageFail(pendFails[0]); return; }
+    const it = pendings.find(x => x.status === 'running') || pendings[0];
+    const w = +it.width > 0 ? +it.width : 1024;
+    const h = +it.height > 0 ? +it.height : 576;
+    const ratio = (w / h).toFixed(4);
+    skelBox.classList.remove('hidden');
+    if (skelRatio !== ratio) {
+      skelRatio = ratio;
+      skelBox.dataset.fid = '';
+      skelBox.innerHTML = `
+        <div class="pl-skel" style="--pl-ratio:${ratio}">
+          <div class="pl-skel-sweep"></div>
+          <div class="pl-skel-core">
+            <span class="pl-ring"></span>
+            <div class="pl-skel-stage"></div>
+            <div class="pl-skel-hint">${w} × ${h}${+it.count > 1 ? ` · ${+it.count} 张` : ''}</div>
+            <div class="pl-skel-time"></div>
+          </div>
+        </div>`;
+    }
+    skelBox.querySelector('.pl-skel-stage').textContent = pendStageText(it);
+    skelBox.querySelector('.pl-skel-time').textContent = elapsedText(it.createdAt);
+  }
+
+  // 失败不只在历史里留一行：结果位放一张能直接重试的卡，用户不用翻列表
+  function paintStageFail(f) {
+    if (skelRatio === 'fail' && skelBox.dataset.fid === f.id) return;   // 同一条失败别每秒重画
+    skelBox.classList.remove('hidden');
+    skelRatio = 'fail';
+    skelBox.dataset.fid = f.id;
+    skelBox.innerHTML = `
+      <div class="pl-fail">
+        <b>这次没出成</b>
+        <span>${esc(f.error || '出图失败')}</span>
+        <span class="pl-fail-acts">
+          <button class="mini-btn" data-retry>重试</button>
+          <button class="mini-btn" data-drop>收起</button>
+        </span>
+      </div>`;
+    const retry = skelBox.querySelector('[data-retry]');
+    if (retry) retry.onclick = () => retryJob(f.id);
+    const drop = skelBox.querySelector('[data-drop]');
+    if (drop) drop.onclick = () => {
+      pendFails = pendFails.filter(x => x.id !== f.id);   // 收起后回到「最近出图」或空位
+      paintPending();
+    };
+  }
 
   // 「再来一张」用哪套参数：优先本次会话提交时的原样 opts；
   // 刷新过 / 换了设备就没有那份了，退回图片 meta 里的参数快照
@@ -3183,7 +3398,7 @@ function openPromptLab() {
         <div class="pl-hist-acts">
           <button class="mini-btn" data-copy title="复制提示词">复制</button>
           <button class="mini-btn" data-log title="看这个任务的调用日志">日志</button>
-          <button class="mini-btn pl-hist-del" data-cancel title="取消这个任务">✕</button>
+          <button class="mini-btn pl-hist-del" data-cancel title="取消这个任务" aria-label="取消这个任务">✕</button>
         </div>
       </div>`;
   }
@@ -3200,7 +3415,7 @@ function openPromptLab() {
         </div>
         <div class="pl-hist-acts">
           <button class="mini-btn" data-retry>重试</button>
-          <button class="mini-btn pl-hist-del" data-drop title="收起这条">✕</button>
+          <button class="mini-btn pl-hist-del" data-drop title="收起这条" aria-label="收起这条失败记录">✕</button>
         </div>
       </div>`;
   }
@@ -3220,6 +3435,7 @@ function openPromptLab() {
     bindPendingRows();
     markPromptOverflow(pendBox);
     paintQueueBar();
+    paintStage();
   }
 
   function refreshPendRows() {
@@ -3237,7 +3453,9 @@ function openPromptLab() {
         badge.classList.toggle('queued', queued);
       }
     });
+    paintStage();   // 骨架上的阶段 / 用时跟着一起走
   }
+
 
   function bindPendingRows() {
     pendBox.querySelectorAll('.pl-hist-row').forEach(row => {
@@ -3269,7 +3487,8 @@ function openPromptLab() {
     });
   }
 
-  // 出图页顶部那条：几个在出、几个在等 + 一个「查看」跳到历史
+  // 出图页顶部那条：几个在出、几个在等 + 停止 / 看历史。
+  // 停止放在这里而不是只藏在历史行里：正在出图时用户停在「出图」页，不该为了取消去翻列表。
   function paintQueueBar() {
     const run = pendings.filter(x => x.status === 'running').length;
     const queued = pendings.length - run;
@@ -3283,39 +3502,51 @@ function openPromptLab() {
       queueBar.innerHTML = text
         ? `<span class="pl-queue-dot"></span><span>${text}</span>
            <span class="pl-queue-note">串行出图，一张一张来</span>
-           <button class="mini-btn" data-goto-hist>查看</button>`
+           <span class="pl-queue-acts">
+             <button class="mini-btn" data-stop title="取消正在出的那一个">停止</button>
+             <button class="mini-btn" data-goto-hist>看历史</button>
+           </span>`
         : '';
       const go = queueBar.querySelector('[data-goto-hist]');
       if (go) go.onclick = () => switchTab('hist');
+      const stop = queueBar.querySelector('[data-stop]');
+      if (stop) stop.onclick = () => {
+        const runOne = pendings.find(x => x.status === 'running') || pendings[0];
+        if (runOne) cancelJob(runOne.id);
+      };
     }
-    histBadge.textContent = pendings.length ? String(pendings.length) : '';
-    histBadge.classList.toggle('hidden', !pendings.length);
     paintHistCount();
   }
 
+  // 数量只在两处说：队列条（在跑几个）和这里（一共存了多少张）。
+  // 不再往 tab 上挂角标、也不在标题里重复「N 个进行中」——同一件事说三遍只会让人多扫两眼。
   function paintHistCount() {
-    const bits = [];
-    if (histTotal) bits.push(`共 ${histTotal} 张`);
-    if (pendings.length) bits.push(`${pendings.length} 个进行中`);
-    histCount.textContent = bits.join(' · ');
+    histCount.textContent = histTotal ? `共 ${histTotal} 张` : '';
   }
 
+  /* 轮询节奏：前台 2s、后台 10s。任务在后端照跑，切到别的标签页没必要每秒问一次。
+     用递归 setTimeout 而不是 setInterval：每次 tick 结束再排下一次，间隔才能跟着可见性变。 */
+  const POLL_FG = 2000;
+  const POLL_BG = 10000;
   function startPendTimer() {
     if (pendTimer) return;
-    pendTick = 0;
-    pendTimer = setInterval(pendTickOnce, 1000);
+    pendTickOnce();   // 提交完先立刻问一次，别干等 2 秒
   }
   function stopPendTimer() {
-    if (pendTimer) { clearInterval(pendTimer); pendTimer = null; }
+    if (pendTimer) { clearTimeout(pendTimer); pendTimer = null; }
   }
   function pendTickOnce() {
-    if (APP.mode !== 'studio') { stopPendTimer(); return; }   // 切回作品就别再问后端
+    stopPendTimer();
+    if (!studioActive) return;   // 视图不在前台就别问后端
     refreshPendRows();
-    pendTick++;
-    // 切到别的标签页时任务照样跑，只是没必要每个 tick 都问一次
-    if (document.hidden && pendTick % 5 !== 0) return;
     pollPending();
+    pendTimer = setTimeout(pendTickOnce, document.hidden ? POLL_BG : POLL_FG);
   }
+  // 从别的标签页切回来时别等下一个 10 秒：立刻补一次
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !pendTimer) return;
+    pendTickOnce();
+  });
 
   // 轮询进行中任务：后端确认过的任务不见了 = 结束了，逐个取最终状态收尾
   async function pollPending() {
@@ -3413,13 +3644,16 @@ function openPromptLab() {
     logWatchJob = jobId;
   }
 
-  async function cancelJob(jobId) {
+  // 取消前先确认：排队中的只是从队列里拿走，正在出的会打断 ComfyUI，话要说清楚
+  function cancelJob(jobId) {
     const it = pendings.find(x => x.id === jobId);
-    // 排队中的只是从队列里拿走；正在出的要打断 ComfyUI，话说清楚再动手
     const ask = it && it.status === 'running'
       ? '取消这个出图任务？正在出的那张会被打断'
       : '把这条排队中的任务取消掉？';
-    if (!confirm(ask)) return;
+    confirmModal('取消出图', ask, '取消任务', () => doCancelJob(jobId), true);
+  }
+
+  async function doCancelJob(jobId) {
     try {
       const r = await API.cancelJob(jobId);
       if (r && r.ok) {
@@ -3442,15 +3676,16 @@ function openPromptLab() {
     submitTask(f.prompt, f.opts || {}, genBtn);
   }
 
-  // 提交任务：拿到 job id 就返回，不等出图
-  async function submitTask(prompt, opts, btn) {
+  // 提交任务：拿到 job id 就返回，不等出图。seed 传了就按这个种子重出（「同 seed 重出」用）
+  async function submitTask(prompt, opts, btn, seed) {
     const old = btn.textContent;
     btn.disabled = true;
     btn.textContent = '提交中…';
     try {
-      const job = await API.customGenerate({ prompt, seed: null, opts });
+      const job = await API.customGenerate({ prompt, seed: seed == null ? null : seed, opts });
       const o = job.opts || {};
       optsOf.set(job.id, opts || {});
+      rememberPrompt(prompt);
       pendings.unshift({
         id: job.id, prompt: job.prompt || prompt,
         status: job.status || 'queued', stage: job.stage || '排队中',
@@ -3484,6 +3719,14 @@ function openPromptLab() {
     return `<div class="pl-fan" style="--gap:${gap}px;--ang:${ang.toFixed(1)}deg">
         ${cards}<span class="pl-fan-tip">点任意一张看大图 · 左右可翻看</span>
       </div>`;
+  }
+
+  // 详情弹窗里比较一批图：摆成网格比扇形叠着更能看清每一张；扇形只留在「最近出图」当装饰
+  function batchGridHtml(list) {
+    const cols = list.length > 4 ? 3 : 2;
+    const cells = list.map((x, i) =>
+      `<img data-iid="${x.id}" src="${x.url}" alt="这一批的第 ${i + 1} 张" title="点击看大图">`).join('');
+    return `<div class="pl-batch-grid" style="--cols:${cols}">${cells}</div>`;
   }
 
   // 「最近出图」卡：最近完成的一张（或一批多张），看大图 / 再来一张 / 复制 / 下载
@@ -3580,6 +3823,7 @@ function openPromptLab() {
     const tags = paramTags(p);
     return `
       <div class="pl-hist-row" data-key="${esc(g.key)}">
+        ${n > 1 ? `<span class="pl-grid-badge">${n} 张</span>` : ''}
         <div class="pl-hist-thumbs" data-count="${n}">${thumbs}</div>
         <div class="pl-hist-body">
           <p class="pl-hist-prompt">${esc(g.prompt || '（这张图没有记录出图词）')}</p>
@@ -3590,7 +3834,7 @@ function openPromptLab() {
           <button class="mini-btn" data-info title="看这张（批）的完整出图参数与图片">详情</button>
           <button class="mini-btn" data-copy title="复制出图词">复制</button>
           <button class="mini-btn" data-dl title="${n > 1 ? '下载这一批' : '下载原图'}">${n > 1 ? '全部下载' : '下载'}</button>
-          <button class="mini-btn pl-hist-del" data-del title="${n > 1 ? '删除这一批' : '删除这张'}">✕</button>
+          <button class="mini-btn pl-hist-del" data-del title="${n > 1 ? '删除这一批' : '删除这张'}" aria-label="${n > 1 ? '删除这一批' : '删除这张'}">✕</button>
         </div>
       </div>`;
   }
@@ -3657,23 +3901,54 @@ function openPromptLab() {
       g.images.forEach((im, i) => setTimeout(() => downloadImg(im), i * 160));
     };
     const del = row.querySelector('[data-del]');
-    if (del) del.onclick = async e => {
+    if (del) del.onclick = e => {
       e.stopPropagation();
       const n = g.images.length;
-      if (!confirm(n > 1 ? `删除这一批 ${n} 张？删了就找不回来了` : '删除这张图？删了就找不回来了')) return;
+      confirmModal('删除出图',
+        n > 1 ? `删除这一批 ${n} 张？` : '删除这张图？',
+        n > 1 ? `删除这 ${n} 张` : '删除',
+        () => removeImages(g), true);
+    };
+  }
+
+  /* 删除先只从列表摘掉，3 秒后才真删——这段时间点「撤销」还能捡回来。
+     后端删的是记录和文件，发出去就找不回，所以把「后悔」放在前面。
+     代价：3 秒内关掉页面这次删除不会生效（图还在），宁可当成「没删成」也别删错。 */
+  function removeImages(g) {
+    const n = g.images.length;
+    const ids = new Set(g.images.map(x => x.id));
+    const removed = histImgs.filter(x => ids.has(x.id));
+    const keepTop = histPane.scrollTop;
+    histImgs = histImgs.filter(x => !ids.has(x.id));
+    histTotal = Math.max(0, histTotal - n);
+    g.images.forEach(im => optsOf.delete(im.id));
+    paintHistory(histImgs, false);
+    histPane.scrollTop = keepTop;             // 只删一条时别把人弹回顶部
+    if (g.images.some(im => lastIds.has(im.id))) paintLast(null);   // 下面那张被删了，结果卡也收
+    fillHistPane();                           // 少了一条，后面还有就顺手补上
+
+    let undone = false;
+    const tip = toast(n > 1 ? `已删除 ${n} 张` : '已删除', 'ok', {
+      text: '撤销',
+      fn: () => {
+        undone = true;
+        histTotal += n;
+        // 按出图时间插回去：历史本身就是倒序的，重新排一遍比记原位置简单且不会错位
+        histImgs = histImgs.concat(removed)
+          .sort((a, b) => (+b.createdAt || 0) - (+a.createdAt || 0));
+        paintHistory(histImgs, false);
+      },
+    });
+
+    setTimeout(async () => {
+      if (undone) return;
+      if (tip) tip.remove();   // 真删了就把「撤销」收掉，别留一个点了没用的按钮
       try {
         for (const im of g.images) await Store.del('images', im.id);
-        // 本地先摘掉这一条，别为了删一张把已翻过的页全丢回第一页
-        const ids = new Set(g.images.map(x => x.id));
-        histImgs = histImgs.filter(x => !ids.has(x.id));
-        histTotal = Math.max(0, histTotal - n);
-        g.images.forEach(im => optsOf.delete(im.id));
-        paintHistory(histImgs, false);
-        if (g.images.some(im => lastIds.has(im.id))) paintLast(null);   // 下面那张被删了，结果卡也收
-        toast('已删除', 'ok');
-        fillHistPane();                        // 少了一条，后面还有就顺手补上
-      } catch (err) { toast(err.message, 'err'); }
-    };
+      } catch (err) {
+        toast('删除失败：' + err.message, 'err');
+      }
+    }, 3200);
   }
 
   /* 参数详情：列表一行只放三个关键标签（比例 / 尺寸 / 模板），
@@ -3704,10 +3979,10 @@ function openPromptLab() {
     rows.push(['Seed', seedText]);
     rows.push(['出图时间', fmtWhen(g.createdAt)]);
     rows.push(['图片', n > 1 ? `${n} 张（同一批）` : '1 张']);
-    // 一批多张就摆成扇形（复用「最近出图」那套），缩略图省流量，点开才是原图
-    const fanList = g.images.map(im => ({ id: im.id, url: im.thumbUrl || im.url }));
+    // 一批多张摆网格（缩略图省流量，点开才是原图），一张就是单张大图
+    const thumbs = g.images.map(im => ({ id: im.id, url: im.thumbUrl || im.url }));
     const body = n > 1
-      ? fanHtml(fanList)
+      ? batchGridHtml(thumbs)
       : `<img class="pl-detail-img" src="${first.url}" alt="这张图" title="点击看大图">`;
     const html = `
       <div class="pl-detail">
@@ -3724,17 +3999,29 @@ function openPromptLab() {
     ];
     // 没参数快照就没什么可填的，别给一个只会带过提示词的按钮
     if (hasParams) btns.push({ text: '填回出图页', primary: true, act: () => useImageParams(g) });
+    // 想复现某一张就得把种子带回去；「再来一张」是重随机，不能代替它
+    if (first && first.seed) btns.push({ text: '同 seed 重出', act: () => rerollWithSeed(g) });
     const box = openModal('出图参数', html, btns);
 
-    // 详情里的图也能点开预览：单张直接看大图，一批的扇形从点的那张起翻
+    // 详情里的图也能点开预览：单张直接看大图，一批的网格从点的那张起翻
     const shots = g.images.map(im => ({ url: im.url, caption: g.prompt || '自定义出图' }));
-    box.querySelectorAll('.pl-fan-card').forEach(card => {
-      const i = g.images.findIndex(x => x.id === card.dataset.iid);
-      card.onclick = () => previewImages(shots, Math.max(0, i));
+    box.querySelectorAll('.pl-batch-grid img').forEach(img => {
+      const i = g.images.findIndex(x => x.id === img.dataset.iid);
+      img.onclick = () => previewImages(shots, Math.max(0, i));
     });
     box.querySelectorAll('.pl-detail-img').forEach(img => {
       img.onclick = () => previewImages(shots, 0);
     });
+  }
+
+  // 同 seed 重出：把这条的种子和参数原样再发一次，用于复现 / 微调后对比
+  function rerollWithSeed(g) {
+    const first = g ? g.images[0] : null;
+    if (!first || !first.seed) return;
+    const opts = Object.assign({}, replayOpts(first, null), { count: 1 });
+    closeModal();
+    switchTab('make');
+    submitTask(g.prompt || '', opts, genBtn, first.seed);
   }
 
   // 把某一条的提示词 + 尺寸 + 模板带回到「出图」页，剩下的参数由模板自带的默认值补上
@@ -3748,6 +4035,8 @@ function openPromptLab() {
     plCount = 1;
     markCount();
     rememberOpts();
+    paintSummary();
+    syncIdeas();
     closeModal();
     switchTab('make');
     promptBox.focus();
@@ -3838,6 +4127,7 @@ function openPromptLab() {
     hIn.value = clampSize(hIn.value, 576);
     sizePicker.mark();
     rememberOpts();
+    paintSummary();
     const picked = wfEntry(wfSel.value);
     const dft = picked.defaults || {};
     const opts = {
@@ -3857,21 +4147,38 @@ function openPromptLab() {
     if (!await submitTask(p, opts, genBtn)) return;   // 提交失败：提示词留着，别清
     promptBox.value = '';                             // 提交完就清空，接着写下一条
     promptBox.focus();
+    syncIdeas();                                      // 框空了，示例词重新露面
     toast('已提交，出图中 · 可以接着写下一条', 'ok');
   };
-  // Ctrl / ⌘ + Enter 直接出图，回车仍然正常换行
+  // Ctrl / ⌘ + Enter 直接出图，回车仍然正常换行；↑ / ↓ 翻提示词历史
   promptBox.onkeydown = e => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); genBtn.click(); }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); genBtn.click(); return; }
+    if (e.key === 'ArrowUp' && promptHist.length && (phIdx >= 0 || !promptBox.value.trim())) {
+      e.preventDefault();                             // 空框按 ↑ 调出上一条，再按往前翻
+      phIdx = Math.min(promptHist.length - 1, phIdx + 1);
+      promptBox.value = promptHist[phIdx];
+      promptBox.setSelectionRange(promptBox.value.length, promptBox.value.length);
+      syncIdeas();
+    } else if (e.key === 'ArrowDown' && phIdx >= 0) {
+      e.preventDefault();
+      phIdx -= 1;
+      promptBox.value = phIdx >= 0 ? promptHist[phIdx] : '';
+      syncIdeas();
+    }
   };
 
   // 进入视图时重取一页历史（别处删过图、上次离开后又出的图都对得上），并接回还在跑的任务：
   // 这样切出去再切回来，「出图中」那几条不会凭空消失
   studioResume = () => {
-    Promise.resolve(loadHistory(true)).catch(() => { /* 取不到就留上一批，下次进来再试 */ });
+    studioActive = true;
+    Promise.resolve(loadHistory(true))
+      // 宽屏时右栏比 tab 页高得多，一页铺不满就先补几页，别留着半屏空白
+      .then(() => { if (m.classList.contains('wide')) fillHistPane(); })
+      .catch(() => { /* 取不到就留上一批，下次进来再试 */ });
     pollPending().then(() => { if (pendings.length) startPendTimer(); });
     promptBox.focus();   // 进来就能直接写提示词
   };
-  studioPause = () => stopPendTimer();
+  studioPause = () => { studioActive = false; stopPendTimer(); };
 }
 
 /* ============ 设置 ============ */
@@ -4767,12 +5074,12 @@ function openModal(title, html, buttons = [], size) {
   const mask = el('div', 'modal-mask');
   const box = el('div', 'modal' + (size ? ' ' + size : ''));
   box.innerHTML = `
-    <div class="modal-head"><h3>${esc(title)}</h3><button class="icon-btn" data-x>×</button></div>
+    <div class="modal-head"><h3>${esc(title)}</h3><button class="icon-btn" data-x aria-label="关闭">×</button></div>
     <div class="modal-body">${html}</div>
     <div class="modal-foot"></div>`;
   const foot = box.querySelector('.modal-foot');
   buttons.forEach(b => {
-    const btn = el('button', 'btn' + (b.primary ? ' primary' : ' ghost'), esc(b.text));
+    const btn = el('button', 'btn' + (b.danger ? ' danger' : b.primary ? ' primary' : ' ghost'), esc(b.text));
     btn.onclick = () => b.act(box);
     foot.appendChild(btn);
   });
@@ -4798,6 +5105,13 @@ function closeModal() {
 /* 一次收掉整摞弹窗：从角色库点进出场片段后跳原文，那层也别留着挡视线 */
 function closeAllModals() {
   while (modalStack.length) closeModal();
+}
+/* 统一确认框：替换原生 confirm，和全站一个样式；Esc / 点遮罩 / 「取消」都能退 */
+function confirmModal(title, text, okText, onOk, danger) {
+  openModal(title, `<p class="confirm-text">${esc(text)}</p>`, [
+    { text: '取消', act: closeModal },
+    { text: okText || '确定', danger: !!danger, act: () => { closeModal(); if (onOk) onOk(); } },
+  ]);
 }
 
 /* ============ 一级视图：作品 / 出图台 ============ */

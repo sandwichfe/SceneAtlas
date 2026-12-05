@@ -1,0 +1,141 @@
+# 出图台 UI 优化清单
+
+> 面向后续维护者。记录「出图台」在布局、样式、交互上的问题、改法与推进顺序。
+> 代码位置：`assets/app.js` 的 `openPromptLab()`（2962-3875）+ `assets/app.css` 的 `pl-*` 段（884-1181）。
+> 改这块前先读一遍，避免把已经踩过的坑再踩一次。
+
+## 1. 目标与边界
+
+出图台是「不挂作品、写提示词就出图」的一级视图，历史是全局的。它的核心任务是三件事：
+
+1. 写提示词 → 出图，路径要短
+2. 出图中要知道「在出什么、还有几个、大概多久」
+3. 出完能对比、能复现、能带走参数
+
+不追求做成通用 ComfyUI 客户端：不加模型切换、LoRA、ControlNet 这些参数面板，
+参数仍然只来自「设置里的模板」+ 本次的宽高 / 数量。
+
+## 2. 现状诊断（改之前）
+
+一句话：**内容质量不错，但被塞进了一张 760px 的窄表单里。**
+
+- `.studio-body` 固定 `max-width: 760px`，宽屏左右各空 340px；出图与历史必须二选一（tab）
+- 结果卡排在提示词框上方且 `max-height: 300px`，出完一张图就把尺寸/模板控件挤出首屏
+- 出图过程中主区域没有任何反馈，只有顶部一条细虚线队列条
+- CSS 里备好了完整骨架卡（`.pl-skel`，含 `--pl-ratio` 占位与移动端限宽），JS 里一次都没用过
+- 取消入口只藏在历史页每一行里；主按钮提交后 1 秒就恢复「出图」，看不出还在跑
+- 手机端 `.pl-direct` 仍是「textarea + 按钮」并排，输入框被挤到 250px 左右
+- 队列状态在三个地方重复表达：队列条、tab 角标、历史 pending 区
+
+## 3. 参考对标
+
+| 站点 | 借鉴的点 |
+|---|---|
+| Krea / Playground | 桌面左参数栏 + 右画布，提示词条常驻底部；参数折叠成一行摘要 |
+| Leonardo | 队列条常驻、每条带进度；比例用带形状的 chip |
+| Midjourney web | 结果网格 + hover 操作；reroll / 同 seed 重出 |
+| Civitai / Tensor.art | 历史用网格而不是列表，批量按网格成组 |
+| ComfyUI | 队列有明确的「正在跑 / 排队中」和停止按钮 |
+
+## 4. 分波次推进
+
+### P0 · 布局骨架（第一波，本次已做）
+
+- [x] 宽屏（≥1024px）双栏：左「提示词 + 参数」、右「结果 + 历史」；窄屏保留两个 tab
+- [x] 「最近出图」与骨架卡在两种布局里是同一份 DOM，切换断点时整体搬位置，状态不丢
+- [x] 接上骨架卡：提交后按本次宽高比占位，1s 刷新阶段与用时，出完原位换真图，列表不跳
+- [x] 失败在结果位留一张可重试的卡（`.pl-fail`），而不是只弹一个会消失的 toast
+- [x] 队列条加「停止」，取消正在跑的那一个，不用去历史里找
+- [x] 提示词框改竖向：快捷键提示 + 占满整行的主按钮，手机端不再并排挤宽度
+
+验收：1440×900 下左栏 380px、右栏自适应；出图时右栏出现与所选比例一致的骨架；
+点「停止」任务被取消且骨架收起；375px 宽下按钮整行、tab 仍在。
+
+### P1 · 参数与结果表达（第二波，本次已做）
+
+- [x] 参数区收成「比例形状 chip + 一行摘要」，分辨率 / 数量 / 宽高 / 模板点开才展开
+- [x] 比例 chip 改成形状 chip（按真实比例画矩形），比 `16:9` 文本更快认出构图
+- [x] 宽高输入 `blur` 时就对齐 64 并钳在 256-2048，展开区里写明规则
+- [x] 详情弹窗里批量结果由扇形改网格（2×2 / 3×2）；扇形只留在「最近出图」做装饰
+- [x] 空状态给 4 条示例提示词 chip，点击填入，框里一有字就收起
+- [x] 历史支持列表 / 网格切换（只切 class，行仍是同一份 DOM）
+- [x] 提示词历史：`↑` 调出上一条 / 继续往前翻，`↓` 往回收，localStorage 存最近 20 条
+- [x] 详情弹窗加「同 seed 重出」，用于复现某一批
+
+### P2 · 打磨（第三波，本次已做）
+
+- [x] 删除 / 取消确认统一走 `openModal`（`confirmModal`），删除给 3 秒撤销 toast
+- [x] `paintHistory` 删除后记录 `scrollTop` 再还原，不再弹回顶部
+- [x] 轮询：前台 2s、后台 10s；`pendTickOnce` 改认 `studioActive`，不再依赖 `APP.mode`
+- [x] a11y：图标按钮补 `aria-label`，输入框 / 弹窗补 `:focus-visible`，textarea 焦点加外环
+- [x] 状态合并：去掉 tab 角标和标题里的「N 个进行中」，只在队列条（概要+停止）和历史任务行（明细）表达
+- [ ] 标签字号 10.5px → 11.5px；`mini-btn` 触控目标 ≥32px（留给下一轮，涉及全局按钮尺寸）
+
+## 5. 顺手修复清单
+
+| 问题 | 位置 | 处理 |
+|---|---|---|
+| `.pl-skel*`、`.pl-fail` 是死样式（JS 无引用） | `app.css:1091-1125` | 已接线：骨架卡 + 失败卡 |
+| 手机端提示词框与按钮并排 | `.pl-direct` | 已改为竖向 |
+| 主按钮提交后无运行态 | `genBtn.onclick` | 由队列条 + 骨架承担（按钮保持可点，允许连续提交） |
+| 宽屏下 `#plLast` 的「到出图历史」无处可去 | `paintLast` | 宽屏隐藏该按钮 |
+| 时间 / 阶段文案在骨架与任务行各写一遍 | — | 复用 `pendStageText` / `elapsedText`，不另起一套 |
+| 骨架每秒重建会重启动画 | — | 只在比例变化时重建 DOM，其余只改文本 |
+
+## 6. 关键决策
+
+**为什么不做独立 studio.html？** 后端已支持（`/api/custom/*` 与作品无关、静态目录直接挂载），
+但抽出独立页意味着把约 900 行逻辑 + 6 个工具函数 + 一半 CSS 复制一份，后续要双改。
+需要独立入口时，正确做法是把这段抽成 `SaStudio.mount()` 组件，而不是复制。
+
+**为什么主按钮在出图中仍可点？** 这是有意设计：提交即返回，用户可以接着写下一条
+（见 `app.js:3112` 的注释）。运行态交给队列条和骨架卡表达，把主按钮禁用反而挡住了连续创作。
+
+**为什么窄屏仍保留 tab？** 手机上一屏塞不下「控制 + 结果 + 历史」，硬堆叠会让提示词框
+被挤到需要滚动才能看到。断点取 1024px：低于它时信息密度撑不起双栏。
+
+## 7. 第一波改动落点
+
+| 文件 | 改动 |
+|---|---|
+| `assets/app.js` | 新增 `#plSkel` / `#plStageSlot` / `.pl-prompt-foot` 标记；`applyWide()` 按断点搬 DOM；`paintStage()` / `paintStageFail()`；`paintPending` / `refreshPendRows` 接入结果位；队列条加「停止」；`studioResume` 宽屏补历史页 |
+| `assets/app.css` | `.pl-direct` 改竖向 + `.pl-prompt-foot` / `.pl-kbd`；`.pl-skel-wrap` / `.pl-stage-slot` / `.pl-fail-acts`；`.pl-shell.wide` 双栏与参数两列网格；手机端主按钮整行 |
+| `index.html` | 静态资源版本号 `app.css?v=35` / `app.js?v=42` |
+
+验证：`node --check assets/app.js` 通过。浏览器里的实际观感（1440 / 1024 / 375 三档）
+需要打开页面确认——本次没有自动化 UI 测试。
+
+## 8. 第二波改动落点
+
+| 文件 | 改动 |
+|---|---|
+| `assets/app.js` | 参数区重排（`.pl-params` / `#plSummary` / `#plMore` / 形状 chip）；`paintSummary()` 与各处联动；宽高 `blur` 对齐；`#plIdeas` 示例词；`rememberPrompt()` + `↑/↓` 翻历史；历史列表/网格切换（`histView`）；详情弹窗改 `batchGridHtml()` 并加「同 seed 重出」；`submitTask` 新增 `seed` 参数 |
+| `assets/app.css` | `.pl-ideas` / `.ratio-chip` / `.pl-summary` / `.pl-more` / `.pl-size-note`；`.pl-hist.grid` 网格视图与角标；`.pl-batch-grid` |
+| `index.html` | `app.css?v=36` / `app.js?v=43` |
+
+两个数据都存浏览器，不落 settings.json：
+
+- `sa.promptHist`：最近 20 条提示词（去重，最新在前）
+- `sa.histView`：`list` / `grid`
+
+注意：`submitTask` 的 `seed` 只在「同 seed 重出」时传，其余路径仍是 `null`（后端按毫秒生成），
+保证正常出图不会因为复用种子而出重复图。
+
+验证：`node --check assets/app.js` 通过；仍未做浏览器实测。
+
+## 9. 第三波改动落点
+
+| 文件 | 改动 |
+|---|---|
+| `assets/app.js` | `toast()` 支持 `{ text, fn }` 撤销按钮并返回元素；新增 `confirmModal()`（`openModal` 支持 `danger` 按钮与关闭按钮 `aria-label`）；删除改为延后 3.2s 真删 + 撤销；`cancelJob` 拆成确认 + `doCancelJob`；轮询改递归 `setTimeout`（前台 2s / 后台 10s），用 `studioActive` 替代 `APP.mode`；去掉 tab 角标与「N 个进行中」；删/取消/收起按钮补 `aria-label` |
+| `assets/app.css` | `.btn.danger` / `.confirm-text` / `.toast.has-act` / `.toast-act`；`:focus-visible` 焦点环；textarea 焦点外环；删掉 `.pl-tab-badge` |
+| `index.html` | `app.css?v=37` / `app.js?v=44` |
+
+**延后删除的取舍**：点删除先只从列表摘掉，3.2 秒后才发 DELETE。这样「撤销」才成立——
+后端删的是记录和文件，一旦发出就找不回。代价是这 3 秒内关掉页面，删除不会生效（图还在）。
+两条路都有代价，这里选了「宁可不删，也别删错」。
+
+**轮询为什么改递归 `setTimeout`**：`setInterval` 的间隔是固定的，想按页面可见性切换
+2s / 10s 只能每次判断再跳过；递归 `setTimeout` 每次 tick 结束再决定下一次等多久，简单且准。
+另外 `studioActive` 是视图自己的开关，`studioResume` / `studioPause` 负责置位，
+以后真抽成独立页时只改这一处判断。

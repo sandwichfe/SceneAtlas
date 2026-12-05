@@ -132,6 +132,8 @@ body.mode-studio .topbar-sep { display: none; }
   background: var(--ink); color: #fdfbf6; border-color: var(--ink);
 }
 .btn.primary:hover { background: #33302a; }
+.btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn.danger:hover { background: #8c332d; }
 .btn.sm { padding: 4px 10px; font-size: 12px; }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 
@@ -618,6 +620,8 @@ mark.hl.on::before { color: #fff; }
 }
 .modal-head h3 { margin: 0; font-size: 14px; font-weight: 600; }
 .modal-body { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 13px; }
+/* 确认框正文：一句话，不要把行距压得太紧 */
+.confirm-text { margin: 0; font-size: 12.5px; line-height: 1.75; color: var(--ink-2); }
 .modal-foot {
   padding: 12px 18px; border-top: 1px solid var(--line);
   display: flex; justify-content: flex-end; gap: 8px;
@@ -862,6 +866,13 @@ mark.hl.on::before { color: #fff; }
 }
 .toast.err { background: var(--danger); }
 .toast.ok { background: var(--ok); }
+/* 带「撤销」按钮的 toast：只有它需要接收点击，其余 toast 仍然不吃事件 */
+.toast.has-act { pointer-events: auto; display: flex; align-items: center; gap: 4px; }
+.toast-act {
+  border: 0; padding: 0 0 0 6px; background: transparent; color: inherit;
+  font-size: 12.5px; font-weight: 600; text-decoration: underline; text-underline-offset: 2px;
+}
+.toast-act:hover { opacity: .8; }
 @keyframes toastIn { from { opacity: 0; transform: translateY(8px); } }
 
 /* ---------- fatal banner ---------- */
@@ -885,15 +896,65 @@ mark.hl.on::before { color: #fff; }
 .note.err { border-left-color: var(--danger); color: #7d2b25; background: #fdf3f2; }
 /* 设置页里「选了 A 但没配全、会被自动改成 B」这类提醒 */
 .note.warn { border-left-color: var(--warn); color: #7a5412; background: #fdf8ee; }
-/* 自定义出图：一个大提示词框 + 右侧出图按钮，按钮不跟着拉伸 */
-.pl-direct { display: flex; gap: 8px; align-items: flex-end; }
+/* 自定义出图：提示词框在上，快捷键提示 + 整行出图按钮在下。
+   不做「框 + 右侧按钮」并排：手机上那样会把输入框挤到 250px 左右，桌面端按钮也小得不像主操作 */
+.pl-direct { display: flex; flex-direction: column; gap: 8px; }
 .pl-direct textarea {
-  flex: 1; min-width: 0; resize: vertical;
+  flex: 1; min-width: 0; min-height: 132px; resize: vertical;
   border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
   background: var(--panel-2); font-family: var(--mono); font-size: 12.5px; line-height: 1.6;
 }
 .pl-direct textarea:focus { outline: none; border-color: var(--line-2); background: var(--panel); }
 .pl-direct .btn { flex: 0 0 auto; }
+.pl-prompt-foot { display: flex; align-items: center; gap: 10px; }
+.pl-kbd {
+  margin-right: auto; font-family: var(--mono); font-size: 11px; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pl-prompt-foot .pl-gen { flex: 0 0 auto; min-width: 108px; }
+
+/* 提示词框空着时的示例词：点一下填进去，框里一有内容就收起 */
+.pl-ideas { display: flex; flex-wrap: wrap; gap: 6px; }
+.pl-idea {
+  font-size: 11.5px; padding: 3px 9px; border-radius: 20px;
+  border: 1px dashed var(--line-2); background: transparent; color: var(--muted);
+  transition: .12s;
+}
+.pl-idea:hover { border-style: solid; border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+/* 参数区：比例常驻（形状比文字更快认出构图），分辨率 / 数量 / 模板收进摘要 */
+.pl-params { display: flex; flex-direction: column; gap: 8px; }
+.pl-ratio { gap: 6px; }
+.ratio-chip {
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  min-width: 46px; padding: 5px 7px; border-radius: 8px;
+  font-size: 10.5px; line-height: 1;
+}
+.ratio-chip i { display: block; border: 1.5px solid currentColor; border-radius: 2px; opacity: .55; }
+.ratio-chip span { font-variant-numeric: tabular-nums; }
+.ratio-chip.on i { opacity: 1; background: rgba(253, 251, 246, .22); }
+.pl-summary {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel-2); color: var(--ink-2); font-size: 11.5px;
+  font-variant-numeric: tabular-nums; text-align: left;
+}
+.pl-summary:hover { border-color: var(--line-2); }
+.pl-summary #plSummaryText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-sum-caret { flex: 0 0 auto; font-size: 10px; color: var(--muted); transition: transform .16s ease; }
+.pl-summary.open .pl-sum-caret { transform: rotate(180deg); }
+.pl-more { display: flex; flex-direction: column; gap: 10px; }
+.pl-more .mfield { min-width: 0; }   /* 模板名很长时别把一栏撑破 */
+.pl-size-note { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.5; }
+/* 键盘焦点：输入框那几条把 outline 去掉了，这里补一圈看得见的环 */
+.pl-shell button:focus-visible,
+.pl-shell textarea:focus-visible,
+.pl-shell input:focus-visible,
+.pl-shell select:focus-visible,
+.modal button:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+.pl-direct textarea:focus { box-shadow: 0 0 0 3px rgba(154, 107, 24, .12); }
 
 /* 出图历史：一行一张，缩图在左、出图词在右，行尾是复制/删除 */
 .pl-hist-head {
@@ -931,6 +992,29 @@ mark.hl.on::before { color: #fff; }
 .pl-hist-more { margin-left: 4px; color: var(--accent); }
 .pl-hist-acts { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
 .pl-hist-del:hover { background: #fdf3f2; color: var(--danger); }
+/* 网格视图：只切 class，行还是同一份 DOM（绑定不用重写）。
+   缩略图铺满卡片宽度，提示词收到两行，参数标签让位给图 */
+.pl-grid-badge { display: none; }
+.pl-hist.grid .pl-hist-list {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px;
+}
+.pl-hist.grid .pl-hist-row {
+  position: relative; flex-direction: column; align-items: stretch; gap: 6px; padding: 6px;
+}
+.pl-hist.grid .pl-hist-thumbs { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; }
+.pl-hist.grid .pl-hist-thumbs[data-count="1"] { grid-template-columns: 1fr; }
+.pl-hist.grid .pl-hist-thumb {
+  flex: none; width: 100%; height: auto; aspect-ratio: 1; border-radius: 6px;
+}
+.pl-hist.grid .pl-hist-prompt { -webkit-line-clamp: 2; font-size: 11.5px; }
+.pl-hist.grid .pl-hist-tags { display: none; }
+.pl-hist.grid .pl-hist-acts { justify-content: flex-end; flex-wrap: wrap; }
+.pl-hist.grid .pl-hist-acts .mini-btn { padding: 2px 6px; }
+.pl-hist.grid .pl-grid-badge {
+  display: inline-block; position: absolute; top: 10px; right: 10px; z-index: 1;
+  padding: 0 5px; border-radius: 4px; background: rgba(27, 26, 23, .62); color: #fdfbf6;
+  font-size: 10.5px; line-height: 16px; backdrop-filter: blur(2px);
+}
 
 /* 参数标签：比例 / 尺寸 / 模板名。都做成小方块，扫一眼就知道这张是怎么出的；
    更细的参数（模型 / 步数 / CFG / 采样器 / seed）收在「参数」详情里 */
@@ -950,6 +1034,14 @@ mark.hl.on::before { color: #fff; }
 
 /* 出图参数详情：大图 + 完整出图词 + 两列参数表 */
 .pl-detail { display: flex; flex-direction: column; gap: 10px; }
+/* 一批多张：详情里用网格平铺，比扇形叠着更容易逐张比较 */
+.pl-batch-grid {
+  display: grid; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); gap: 6px;
+}
+.pl-batch-grid img {
+  width: 100%; aspect-ratio: 1; object-fit: cover;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); cursor: zoom-in;
+}
 .pl-detail-img {
   width: 100%; max-height: 44vh; object-fit: contain;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2);
@@ -1011,12 +1103,8 @@ mark.hl.on::before { color: #fff; }
   0% { background: var(--accent-soft); border-color: var(--accent); }
   100% { background: var(--panel-2); border-color: var(--line); }
 }
-/* tab 上的进行中角标：不自动切页也能看出「后面还有几个在出」 */
-.pl-tab-badge {
-  display: inline-block; min-width: 16px; margin-left: 5px; padding: 0 4px;
-  border-radius: 8px; background: var(--accent); color: #fff;
-  font-size: 10.5px; line-height: 16px; text-align: center;
-}
+/* 进行中的任务只在两处表达：队列条（概要 + 停止）和历史顶部的任务行（明细），
+   不再往 tab 上挂角标——同一件事说三遍只会让人多扫两眼。 */
 /* 出图页顶部：1 个出图中 · 2 个排队中 [查看] */
 .pl-queue {
   display: flex; align-items: center; flex-wrap: wrap; gap: 7px;
@@ -1029,7 +1117,7 @@ mark.hl.on::before { color: #fff; }
 }
 @keyframes plPulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
 .pl-queue-note { color: var(--muted); font-size: 11px; }
-.pl-queue .mini-btn { margin-left: auto; }
+.pl-queue-acts { display: flex; gap: 4px; margin-left: auto; }
 
 /* 本次出图：结果卡（在提示词框上面），图直接铺开，点一下看大图 */
 .pl-last {
@@ -1123,6 +1211,11 @@ mark.hl.on::before { color: #fff; }
   border-radius: 8px; background: #fdf3f2; color: #7d2b25; font-size: 12px; line-height: 1.6;
 }
 .pl-fail b { font-size: 12.5px; }
+.pl-fail-acts { display: flex; gap: 6px; }
+/* 结果位：骨架 / 失败卡 / 最近出图都落在这个容器里，宽屏时整块搬到右栏顶部 */
+.pl-skel-wrap { display: flex; justify-content: center; }
+.pl-stage-slot { display: flex; flex-direction: column; gap: 8px; }
+.pl-stage-slot:empty { display: none; }
 /* 手机上竖向比例别拉太高，按比例缩窄就行（正方形约等于满宽） */
 @media (max-width: 720px) {
   .pl-skel { max-width: calc(320px * var(--pl-ratio, 1.7778)); }
@@ -1170,8 +1263,7 @@ mark.hl.on::before { color: #fff; }
 .pl-shell .set-pane[data-pane="make"] .pl-direct {
   flex: 1 1 auto; min-height: 116px; align-items: stretch;
 }
-.pl-shell .pl-direct textarea { min-height: 0; resize: none; }
-.pl-shell .pl-direct .btn { align-self: flex-end; }
+.pl-shell .pl-direct textarea { min-height: 120px; resize: none; }
 /* 框内看结果，图和占位都比整页时收一档 */
 .pl-shell .pl-last-img { max-height: 300px; }
 .pl-shell .pl-fan { height: 206px; }
@@ -1179,6 +1271,35 @@ mark.hl.on::before { color: #fff; }
 .pl-shell .pl-skel { max-width: calc(300px * var(--pl-ratio, 1.7778)); }
 /* 历史页自己滚，加载更多跟着列表走 */
 .pl-shell .pl-hist { min-height: 0; }
+
+/* ---------- 宽屏双栏：左控制 / 右结果 + 历史 ----------
+   1024px 以下信息密度撑不起两栏，仍用「出图 / 出图历史」两个 tab（见 applyWide）。
+   两栏各自是独立面板，外面那层 .pl-shell 的卡片外壳在宽屏下让位，避免卡中卡。 */
+.studio-body.wide { max-width: 1160px; }
+.pl-shell.wide {
+  display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+  gap: 14px; height: 100%; padding: 0;
+  background: none; border: 0; border-radius: 0; box-shadow: none; overflow: hidden;
+}
+.pl-shell.wide #plTabs { display: none; }
+.pl-shell.wide .set-pane {
+  display: flex; min-height: 0; overflow-y: auto;
+  padding: 14px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
+}
+/* 参数在一栏里放不下横排：改成两列网格，宽高仍然挨着 */
+.pl-shell.wide .mrow {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+}
+.pl-shell.wide .mrow > .mfield { flex: none !important; min-width: 0; }
+/* 右栏的图按可用高度放大，别被单栏那套 300px 卡住 */
+.pl-shell.wide .pl-last-img { max-height: min(52vh, 460px); }
+.pl-shell.wide .pl-skel { max-width: min(100%, calc(52vh * var(--pl-ratio, 1.7778))); }
+.pl-shell.wide .pl-fan { height: 300px; }
+.pl-shell.wide .pl-fan-card { height: 232px; }
+/* 两栏同屏了，「看历史 / 到出图历史」这两个跳转就没有去处了 */
+.pl-shell.wide [data-goto-hist],
+.pl-shell.wide [data-last="hist"] { display: none; }
 
 /* ---------- responsive ---------- */
 @media (max-width: 1240px) {
@@ -1267,6 +1388,9 @@ mark.hl.on::before { color: #fff; }
   .studio-title p { display: none; }
   .studio-body { padding-bottom: 10px; }
   .pl-shell { border-radius: 10px; padding: 10px; }
+  /* 手机没有 Ctrl / ⌘：快捷键提示收掉，主按钮占满整行 */
+  .pl-kbd { display: none; }
+  .pl-prompt-foot .pl-gen { flex: 1 1 auto; }
   /* 历史行在手机上放不下四个按钮：复制收进「参数」详情，标签也收紧一点 */
   .pl-hist-acts [data-copy] { display: none; }
   .pl-hist-acts { gap: 0; }
