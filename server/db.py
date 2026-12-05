@@ -132,6 +132,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   stage TEXT,
   error TEXT,
   image_id TEXT,
+  image_ids TEXT,
   prompt TEXT,
   seed INTEGER,
   ref_ids TEXT,
@@ -189,7 +190,8 @@ def init():
         # 任务也挂 snip_id / kind：必须排在下面那段修复之前，
         # 否则老库（jobs 还没有 snip_id）一执行 j.snip_id 就直接 OperationalError。
         # opts：本次出图自带的覆盖项（宽高 / 工作流），只影响这一条任务
-        _ensure_cols(c, 'jobs', ('snip_id', 'kind', 'opts'))
+        # image_ids：一次出多张时全部图片 id（JSON 数组），image_id 留最后一张兼容旧逻辑
+        _ensure_cols(c, 'jobs', ('snip_id', 'kind', 'opts', 'image_ids'))
         # 老数据修复：早期 add_image 漏写 snip_id，选段配图落库后挂不上选段。
         # 用 jobs.image_id 反查补回，并把受影响选段的封面/张数重算一遍。
         fixed = c.execute(
@@ -1092,7 +1094,9 @@ def job_out(r):
         'snipId': r['snip_id'] if 'snip_id' in keys else None,
         'kind': r['kind'] if 'kind' in keys else 'scene',
         'stage': r['stage'] or '', 'error': r['error'] or '',
-        'imageId': r['image_id'], 'prompt': r['prompt'] or '', 'seed': r['seed'],
+        'imageId': r['image_id'],
+        'imageIds': _loads(r['image_ids'], []) if 'image_ids' in keys else [],
+        'prompt': r['prompt'] or '', 'seed': r['seed'],
         'opts': _loads(r['opts'], {}) if 'opts' in keys else {},
         'createdAt': r['created_at'], 'updatedAt': r['updated_at'],
     }
@@ -1133,6 +1137,37 @@ def next_queued_job():
     with conn() as c:
         r = c.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
     return job_out(r) if r else None
+
+
+def list_active_jobs(kind=None):
+    """还没跑完的任务（排队中 / 出图中），按入队顺序返回。
+
+    前端拿它画「出图历史」顶部的进行中列表：任务一提交就看得见，
+    不用等 worker 出完图才在 images 里出现。
+    """
+    sql = "SELECT * FROM jobs WHERE status IN ('queued','running')"
+    args = []
+    if kind:
+        sql += ' AND kind=?'
+        args.append(kind)
+    sql += ' ORDER BY created_at'
+    with conn() as c:
+        rows = c.execute(sql, args).fetchall()
+    return [job_out(r) for r in rows]
+
+
+def fail_stale_jobs(reason='服务重启，任务已中断'):
+    """启动时收尾：上个进程被杀时留在 running 的任务，worker 已经没了。
+
+    不处理的话它们会永远停在「出图中」——前端新加的进行中列表会一直挂着一条假任务。
+    """
+    with conn() as c:
+        cur = c.execute(
+            "UPDATE jobs SET status='failed', stage='失败', error=?, updated_at=? "
+            "WHERE status='running'",
+            (reason, int(time.time() * 1000)),
+        )
+        return cur.rowcount
 
 
 def job_ref_ids(jid):

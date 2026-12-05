@@ -31,6 +31,11 @@ async def lifespan(_app):
     换成 lifespan 是因为 on_event 在新版 FastAPI 里已被标为废弃。
     """
     db.init()
+    # 上回进程非正常退出时留在 running 的任务，worker 已经没了：标成失败，
+    # 否则前端的「出图中」永远挂着一条不会完成的任务
+    stale = db.fail_stale_jobs()
+    if stale:
+        print('[worker] 清理上次未完成的任务 %d 个' % stale, flush=True)
     asyncio.create_task(worker_loop())
     yield
 

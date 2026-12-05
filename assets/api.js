@@ -88,6 +88,8 @@ const API = (() => {
     // 出图历史分页取：offset 往后翻，一页 20 条
     customImages: (offset = 0, limit = 20) =>
       call(`/api/custom/images?offset=${offset}&limit=${limit}`),
+    // 进行中的出图任务：排队中 / 出图中，前端轮询它画历史顶部的任务行
+    customPending: () => call('/api/custom/pending'),
 
     // 原文选段配图：和分镜是两套数据，接口也分开
     listSnips: (chapterId) => call('/api/snips' + (chapterId ? '?chapterId=' + encodeURIComponent(chapterId) : '')),
@@ -117,6 +119,8 @@ const API = (() => {
     asRef: (imageId, charId) => call('/api/images/' + imageId + '/as-ref/' + charId, { method: 'POST' }),
     // 图库：这本书出过的全部图（挑角色参考图用）
     images: () => call('/api/images'),
+    // 单张图：任务刚出完时按 job 回报的 imageId 取这一条
+    image: (iid) => call('/api/images/' + iid),
 
     waitJob: async (jobId, onTick, timeoutMs = 600000) => {
       const t0 = Date.now();

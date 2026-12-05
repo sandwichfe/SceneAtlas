@@ -5,6 +5,7 @@
   - 取消标记 CANCELED：接口只往里打标记，真正收手在 run_job 里
 """
 import asyncio
+import json
 import os
 import time
 
@@ -94,6 +95,15 @@ def _apply_job_opts(img_cfg, opts):
     return img_cfg
 
 
+def _job_count(job_opts):
+    """一次任务出几张：opts.count，钳在 1-8。"""
+    try:
+        n = int((job_opts or {}).get('count') or 1)
+    except (TypeError, ValueError):
+        n = 1
+    return max(1, min(8, n))
+
+
 async def run_job(job):
     jid = job['id']
     img_cfg = _apply_job_opts(load_settings()['image'], job.get('opts'))
@@ -140,89 +150,112 @@ async def run_job(job):
         if jid in CANCELED:
             raise Canceled()
 
-        if backend == 'openai':
-            data, seed_used = await _gen_openai(img_cfg, job, note)
-            meta = {'backend': 'openai'}
-        else:
-            seed_used = job['seed']
-            tpl = img_cfg.get('workflow') or comfy.DEFAULT_WORKFLOW
-            if '{{ckpt}}' in tpl and not img_cfg.get('ckpt'):
-                raise comfy.ComfyError('还没选模型：设置 → Checkpoint / UNET 里选一个再出图')
-            wf = comfy.build_workflow(tpl, {
-                'prompt': job['prompt'],
-                # 有些工作流把正向词框写成 {{positive}}（导出时的手写约定），一起认，
-                # 否则 ComfyUI 收到的正向词就是字面量 "{{positive}}"，看着像提示词没传过去
-                'positive': job['prompt'],
-                'negative': img_cfg.get('negative') or '',
-                'seed': seed_used,
-                'steps': img_cfg.get('steps', 28),
-                'cfg': img_cfg.get('cfg', 7),
-                'sampler': img_cfg.get('sampler', 'dpmpp_2m'),
-                'scheduler': img_cfg.get('scheduler', 'karras'),
-                'width': img_cfg.get('width', 1024),
-                'height': img_cfg.get('height', 576),
-                'ckpt': img_cfg.get('ckpt') or '',
-                'prefix': 'atlas',
-                'ref_image': ref_name,
-            })
-            db.update_job(jid, stage='提交任务')
-            note('POST %s/prompt · %dx%d · %s 步 · cfg %s · seed %s'
-                 % (img_cfg['comfyUrl'], img_cfg.get('width', 1024), img_cfg.get('height', 576),
-                    img_cfg.get('steps', 28), img_cfg.get('cfg', 7), seed_used))
-            t_q = time.time()
-            pid = await comfy.queue_prompt(img_cfg['comfyUrl'], wf, c_hdr)
-            note('ComfyUI 接收任务，prompt_id=%s（%.2fs），排队等待出图…' % (pid, time.time() - t_q))
+        # 一次出几张：数量在 opts.count 里（前端的「出图数量」）。串行一张一张出，
+        # 全部出完再一起入库——中途失败不会在历史里留下「半批」图
+        count = _job_count(jopts)
+        base_seed = job['seed'] or (int(time.time() * 1000) % (10 ** 15))
+        if count > 1:
+            note('本次共 %d 张，一张一张出' % count)
 
-            def on_stage(text):
+        outs = []
+        for idx in range(count):
+            if jid in CANCELED:
+                raise Canceled()
+            tag = ('第 %d/%d 张' % (idx + 1, count)) if count > 1 else ''
+            seed_used = base_seed + idx      # 同批必须换种子，否则 N 张出来一模一样
+
+            def stage(text, _tag=tag):
                 if jid in CANCELED:
                     raise Canceled()
-                db.update_job(jid, stage=text)
+                db.update_job(jid, stage=(_tag + ' · ' + text) if _tag else text)
 
-            t_w = time.time()
-            imgs = await comfy.wait_for(img_cfg['comfyUrl'], pid, on_stage, headers=c_hdr)
-            note('ComfyUI 出图完成（%.1fs）：%s' % (time.time() - t_w, imgs[0].get('filename')))
-            data = await comfy.fetch_image(img_cfg['comfyUrl'], imgs[0], c_hdr)
-            note('取回图片 %d KB' % round(len(data) / 1024))
-            meta = {'backend': 'comfyui', 'promptId': pid, 'filename': imgs[0].get('filename')}
+            if backend == 'openai':
+                data, _ = await _gen_openai(img_cfg, job, note)
+                meta = {'backend': 'openai'}
+            else:
+                tpl = img_cfg.get('workflow') or comfy.DEFAULT_WORKFLOW
+                if '{{ckpt}}' in tpl and not img_cfg.get('ckpt'):
+                    raise comfy.ComfyError('还没选模型：设置 → Checkpoint / UNET 里选一个再出图')
+                wf = comfy.build_workflow(tpl, {
+                    'prompt': job['prompt'],
+                    # 有些工作流把正向词框写成 {{positive}}（导出时的手写约定），一起认，
+                    # 否则 ComfyUI 收到的正向词就是字面量 "{{positive}}"，看着像提示词没传过去
+                    'positive': job['prompt'],
+                    'negative': img_cfg.get('negative') or '',
+                    'seed': seed_used,
+                    'steps': img_cfg.get('steps', 28),
+                    'cfg': img_cfg.get('cfg', 7),
+                    'sampler': img_cfg.get('sampler', 'dpmpp_2m'),
+                    'scheduler': img_cfg.get('scheduler', 'karras'),
+                    'width': img_cfg.get('width', 1024),
+                    'height': img_cfg.get('height', 576),
+                    'ckpt': img_cfg.get('ckpt') or '',
+                    'prefix': 'atlas',
+                    'ref_image': ref_name,
+                })
+                db.update_job(jid, stage=(tag + ' · 提交任务') if tag else '提交任务')
+                note('POST %s/prompt · %dx%d · %s 步 · cfg %s · seed %s'
+                     % (img_cfg['comfyUrl'], img_cfg.get('width', 1024), img_cfg.get('height', 576),
+                        img_cfg.get('steps', 28), img_cfg.get('cfg', 7), seed_used))
+                t_q = time.time()
+                pid = await comfy.queue_prompt(img_cfg['comfyUrl'], wf, c_hdr)
+                note('ComfyUI 接收任务，prompt_id=%s（%.2fs），排队等待出图…' % (pid, time.time() - t_q))
+                t_w = time.time()
+                imgs = await comfy.wait_for(img_cfg['comfyUrl'], pid, stage, headers=c_hdr)
+                note('ComfyUI 出图完成（%.1fs）：%s' % (time.time() - t_w, imgs[0].get('filename')))
+                data = await comfy.fetch_image(img_cfg['comfyUrl'], imgs[0], c_hdr)
+                note('取回图片 %d KB' % round(len(data) / 1024))
+                meta = {'backend': 'comfyui', 'promptId': pid, 'filename': imgs[0].get('filename')}
+
+            if count > 1:
+                # 同一批用 job id 串起来：历史里按批合成一行，点开能看这一批的每张
+                meta = dict(meta, batch=jid, index=idx, count=count)
+            outs.append((data, seed_used, meta))
 
         if jid in CANCELED:
             raise Canceled()
 
-        iid = db.new_id('img')
-        fname = iid + '.png'
-        path = os.path.join(db.IMG_DIR, fname)
-        with open(path, 'wb') as f:
-            f.write(data)
-        thumb = iid + '.jpg'
-        save_thumb(path, os.path.join(db.THUMB_DIR, thumb))
+        saved = []
+        for data, seed_used, meta in outs:
+            iid = db.new_id('img')
+            fname = iid + '.png'
+            path = os.path.join(db.IMG_DIR, fname)
+            with open(path, 'wb') as f:
+                f.write(data)
+            thumb = iid + '.jpg'
+            save_thumb(path, os.path.join(db.THUMB_DIR, thumb))
 
-        # 三种图只差挂载位置，先拼公共字段，再按 kind 补上归属
-        rec = {'id': iid, 'path': fname, 'thumb_path': thumb, 'kind': 'scene',
-               'chapter_id': None, 'scene_id': None, 'snip_id': None,
-               'prompt': job['prompt'], 'seed': seed_used, 'meta': meta}
+            # 三种图只差挂载位置，先拼公共字段，再按 kind 补上归属
+            rec = {'id': iid, 'path': fname, 'thumb_path': thumb, 'kind': 'scene',
+                   'chapter_id': None, 'scene_id': None, 'snip_id': None,
+                   'prompt': job['prompt'], 'seed': seed_used, 'meta': meta}
+            if job.get('kind') == 'snip' and job.get('snipId'):
+                # 原文选段配图：只挂 images.snip_id，不碰 scenes，两套图互不影响
+                snip = db.get_snip(job['snipId'])
+                rec.update(kind='snip', snip_id=job['snipId'],
+                           chapter_id=(snip or {}).get('chapterId'))
+                db.add_image(rec)
+            elif job.get('kind') == 'custom':
+                # 自定义出图：不挂场景也不挂选段，只按作品留一份历史，和两套配图完全分开
+                rec['kind'] = 'custom'
+                db.add_image(rec)
+            else:
+                scene = db.get_scene(job['sceneId'])
+                rec.update(scene_id=job['sceneId'], chapter_id=(scene or {}).get('chapterId'))
+                db.add_image(rec)
+                if scene:
+                    scene['latestImageId'] = iid
+                    scene['imageCount'] = (scene.get('imageCount') or 0) + 1
+                    db.put_scene(scene)
+            saved.append(iid)
+            # 先写日志再改状态：前端一看到 done 就停止轮询，日志得赶在那之前落地
+            note('已保存 %s（%d KB，seed %s）' % (fname, round(len(data) / 1024), seed_used))
+
         if job.get('kind') == 'snip' and job.get('snipId'):
-            # 原文选段配图：只挂 images.snip_id，不碰 scenes，两套图互不影响
-            snip = db.get_snip(job['snipId'])
-            rec.update(kind='snip', snip_id=job['snipId'],
-                       chapter_id=(snip or {}).get('chapterId'))
-            db.add_image(rec)
-            db.recount_snip_images(job['snipId'])
-        elif job.get('kind') == 'custom':
-            # 自定义出图：不挂场景也不挂选段，只按作品留一份历史，和两套配图完全分开
-            rec['kind'] = 'custom'
-            db.add_image(rec)
-        else:
-            scene = db.get_scene(job['sceneId'])
-            rec.update(scene_id=job['sceneId'], chapter_id=(scene or {}).get('chapterId'))
-            db.add_image(rec)
-            if scene:
-                scene['latestImageId'] = iid
-                scene['imageCount'] = (scene.get('imageCount') or 0) + 1
-                db.put_scene(scene)
+            db.recount_snip_images(job['snipId'])   # 按整批重算，别每张算一次
 
-        # 先写日志再改状态：前端一看到 done 就停止轮询，日志得赶在那之前落地
-        note('已保存 %s（%d KB，seed %s）' % (fname, round(len(data) / 1024), seed_used))
-        db.update_job(jid, status='done', stage='完成', image_id=iid)
+        db.update_job(jid, status='done', stage='完成',
+                      image_id=saved[-1], image_ids=json.dumps(saved))
     except Canceled:
         db.update_job(jid, status='canceled', stage='已取消')
         note('已取消')

@@ -206,6 +206,8 @@ def snips_delete(sid: str):
 # 提示词台出来的图存这里：images.kind='custom'，历史列表按时间倒序取。
 
 CUSTOM_PAGE_SIZE = 20   # 历史一页多少条，前端滚到底再来要下一页
+CUSTOM_QUEUE_MAX = 8    # 排队中的自定义出图最多这么多：worker 是串行的，堆太多只是白等
+CUSTOM_COUNT_MAX = 8    # 一次提交最多出几张：串行出图，张数越多这一条占队列越久
 
 
 @router.get('/api/custom/images')
@@ -215,6 +217,33 @@ def custom_images(offset: int = 0, limit: int = CUSTOM_PAGE_SIZE):
     limit = max(1, min(limit, 60))
     items, total = db.page_images(kind='custom', offset=offset, limit=limit)
     return {'items': items, 'total': total, 'offset': offset, 'limit': limit}
+
+
+@router.get('/api/custom/pending')
+def custom_pending():
+    """进行中的自定义出图任务：前端轮询它画「出图历史」顶部的「出图中」行。
+
+    只回画一行需要的字段——opts.workflow 是整份模板 JSON（几十 KB），
+    一秒一次轮询不能带出去。还没轮到的排队任务顺带给「前面还有几个」。
+    """
+    jobs = db.list_active_jobs(kind='custom')
+    items = []
+    ahead = 0                      # 按入队顺序累计，正在跑的那个也算在前面
+    for j in jobs:
+        o = j.get('opts') or {}
+        items.append({
+            'id': j['id'],
+            'prompt': j['prompt'] or '',
+            'status': j['status'],
+            'stage': j['stage'] or '',
+            'createdAt': j['createdAt'],
+            'width': o.get('width'), 'height': o.get('height'),
+            'count': o.get('count') or 1,
+            'waiting': ahead,
+        })
+        ahead += 1
+    items.reverse()                # 最新的排最上面，和已完成列表的方向一致
+    return {'items': items}
 
 
 def _custom_opts(raw):
@@ -236,6 +265,13 @@ def _custom_opts(raw):
         except (TypeError, ValueError):
             raise HTTPException(400, '尺寸必须是整数')
         out[key] = max(256, min(2048, int(round(n / 64.0)) * 64))
+    # 一次出几张：同一份提示词、同一套参数，worker 串着出，种子逐张加一
+    cnt = raw.get('count')
+    if cnt not in (None, ''):
+        try:
+            out['count'] = max(1, min(CUSTOM_COUNT_MAX, int(cnt)))
+        except (TypeError, ValueError):
+            raise HTTPException(400, '出图数量必须是整数')
     steps = raw.get('steps')
     if steps not in (None, ''):
         try:
@@ -271,4 +307,8 @@ async def custom_generate(req: Request):
         raise HTTPException(400, '提示词是空的')
     ref_ids = body.get('refCharacterIds') or []
     opts = _custom_opts(body.get('opts'))
+    # worker 串行，排队的任务只能一张一张等；攒太多就先拦住，别让人以为「提交了就等于快出了」
+    queued = sum(1 for j in db.list_active_jobs(kind='custom') if j['status'] == 'queued')
+    if queued >= CUSTOM_QUEUE_MAX:
+        raise HTTPException(429, '前面还有 %d 个在排队，等出几张再提交' % queued)
     return db.add_job(None, prompt, _seed_of(body), ref_ids, kind='custom', opts=opts)
