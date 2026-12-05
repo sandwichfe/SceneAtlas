@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>场景绘卷</title>
-<link rel="stylesheet" href="assets/app.css?v=39">
+<link rel="stylesheet" href="assets/app.css?v=40">
 </head>
 <body>
 
@@ -45,14 +45,18 @@
 
 <main class="layout">
   <aside class="sidebar">
-    <button id="sideBook" class="side-book" title="切换 / 管理作品">
-      <span class="sb-label">当前作品</span>
-      <span class="sb-row">
-        <span class="sb-name" id="sideBookName">未命名作品</span>
-        <span id="bookCount" class="bk-badge"></span>
-        <span class="sb-more">切换 ▾</span>
-      </span>
-    </button>
+    <!-- 当前作品：点中间切换作品库，右上角的 × 关掉当前作品回到空白页 -->
+    <div class="side-book-wrap">
+      <button id="sideBook" class="side-book" title="切换 / 管理作品">
+        <span class="sb-label">当前作品</span>
+        <span class="sb-row">
+          <span class="sb-name" id="sideBookName">未命名作品</span>
+          <span id="bookCount" class="bk-badge"></span>
+          <span class="sb-more">切换 ▾</span>
+        </span>
+      </button>
+      <button id="btnCloseBook" class="side-book-x" title="关闭当前作品（回到空白页，内容不会删）">×</button>
+    </div>
     <div class="side-head">
       <span>章节</span>
       <span id="chapterStats" class="stat"></span>
@@ -95,6 +99,20 @@
       <div class="empty-art"></div>
       <h3>工作台准备就绪</h3>
       <p>导入小说后，章节会自动切开；点「抽取本章场景」把文字拆成可出图的场景卡。</p>
+    </div>
+    <!-- 空白页：没打开任何作品时的落地页，选一本继续 / 导入一本新的 -->
+    <div id="welcomePanel" class="welcome hidden">
+      <div class="welcome-head">
+        <div class="empty-art"></div>
+        <h3>还没有打开作品</h3>
+        <p>从下面的作品里挑一本继续，或者导入一本新的小说。关闭作品不会删掉任何内容。</p>
+      </div>
+      <div class="welcome-acts">
+        <button id="welcomeImport" class="btn primary">导入小说</button>
+        <button id="welcomeLibrary" class="btn ghost">打开作品库</button>
+        <button id="welcomeBlank" class="btn ghost">新建空作品</button>
+      </div>
+      <div id="welcomeBooks" class="welcome-books"></div>
     </div>
   </section>
 
@@ -192,9 +210,9 @@
   <div class="op-log-body"></div>
 </div>
 
-<script src="assets/store.js?v=7"></script>
+<script src="assets/store.js?v=8"></script>
 <script src="assets/split.js?v=3"></script>
 <script src="assets/api.js?v=13"></script>
-<script src="assets/app.js?v=46"></script>
+<script src="assets/app.js?v=47"></script>
 </body>
 </html>

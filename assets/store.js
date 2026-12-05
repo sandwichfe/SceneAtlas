@@ -129,6 +129,11 @@ const Store = (() => {
       return call('/api/books/' + id + '/open', JSON_OPTS('POST', {}));
     },
 
+    // 关闭当前作品：只把界面切回空白页，数据一点不动
+    closeBook() {
+      return call('/api/books/close', JSON_OPTS('POST', {}));
+    },
+
     delBook(id) {
       return call('/api/books/' + id, { method: 'DELETE' });
     },

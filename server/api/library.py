@@ -17,7 +17,10 @@ router = APIRouter()
 
 @router.get('/api/books')
 def books_list():
-    return {'current': db.current_book_id(), 'books': db.list_books()}
+    """closed=True 表示界面停在空白页（没有打开任何作品），current 这时给 null。"""
+    closed = db.is_book_closed()
+    return {'current': None if closed else db.current_book_id(),
+            'closed': closed, 'books': db.list_books()}
 
 
 @router.get('/api/books/lookup')
@@ -41,13 +44,20 @@ async def book_put(bid: str, req: Request):
     return {'book': db.get_book(bid), 'current': db.current_book_id(), 'books': db.list_books()}
 
 
+@router.post('/api/books/close')
+def book_close():
+    """关闭当前作品：只把界面状态切成空白页，库里的章节 / 场景 / 图片一概不动。"""
+    db.set_book_closed(True)
+    return {'closed': True, 'current': None, 'books': db.list_books()}
+
+
 @router.post('/api/books/{bid}/open')
 def book_open(bid: str):
     """切换当前作品。"""
     if not db.get_book(bid):
         raise HTTPException(404, '作品不存在')
     db.set_current_book(bid)
-    return {'book': db.get_book(bid), 'current': bid, 'books': db.list_books()}
+    return {'book': db.get_book(bid), 'current': bid, 'closed': False, 'books': db.list_books()}
 
 
 @router.delete('/api/books/{bid}')

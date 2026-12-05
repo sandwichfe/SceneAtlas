@@ -28,6 +28,7 @@ const APP = {
   charScanAt: 0,        // 上次扫描的时间戳（库里那条记录的时间）
   charScanMin: 2,       // 扫描结果默认只显示出现 >= N 次的
   mode: 'work',         // 一级视图：work=作品工作台 | studio=出图台（不挂作品）
+  closed: false,        // 是否停在空白页（没打开任何作品）：book=null 时侧栏 / 主区换成选书页
 };
 
 const $ = s => document.querySelector(s);
@@ -111,11 +112,13 @@ async function boot() {
 
   render();
   renderBookSwitch();
-  if (!APP.chapters.length) setTimeout(openImport, 300);
+  // 上次是自己关掉作品的（停在空白页），进来就别再把导入框弹到脸上
+  if (!APP.chapters.length && !APP.closed) setTimeout(openImport, 300);
 }
 
 /* 读取当前作品的全部数据（切换作品后就靠它整体换血） */
 async function loadBookData() {
+  if (!APP.book) { clearBookData(); return; }   // 空白页：没有书可读，清干净就完事
   APP.characters = await Store.all('characters');
   // 只取章节元信息，正文等真正要看那一章时再拉，避免整本小说一次性灌进浏览器
   APP.chapters = (await Store.listChapters()).sort((a, b) => a.idx - b.idx);
@@ -137,7 +140,31 @@ async function loadBookData() {
   APP.charScanAt = 0;
   APP.meta = { title: APP.book ? APP.book.title : (APP.meta.title || '') };
   $('#projTitle').value = APP.meta.title || '';
+  $('#projTitle').disabled = false;
   warmChapterText();
+}
+
+/* 关闭作品 / 没打开作品时的清场：内存里所有跟着书走的东西都扔掉，界面回到空白页 */
+function clearBookData() {
+  APP.chapters = [];
+  APP.scenes = [];
+  APP.characters = [];
+  APP.curChapter = null;
+  APP.curScene = null;
+  APP.chapterText.clear();
+  APP.chapterStats = new Map();
+  APP.snips = [];
+  APP.view = null;
+  APP.boardChId = null;
+  APP.findTarget = null;
+  APP.urlCache.clear();
+  APP.charOcc = new Map();
+  APP.charScan = [];
+  APP.charScanSamples = [];
+  APP.charScanAt = 0;
+  APP.meta = { title: '' };
+  const t = $('#projTitle');
+  if (t) { t.value = ''; t.disabled = true; }
 }
 
 /* 先把当前章节的正文拉下来，右侧面板一打开就有内容；失败了也不影响用 */
@@ -170,20 +197,40 @@ function restoreChapter() {
   if (ch) APP.curChapter = ch;
 }
 
+/* 作品库状态：closed=true 就是「停在空白页」——后端记着这个状态，
+   下次进来照旧是空白页，不会自己把上次那本书打开。
+   空白页里 APP.book 为 null，但 APP.books 照样有值，用来列可选的作品。 */
 async function refreshBooks() {
   const r = await Store.listBooks();
   APP.books = (r && r.books) || [];
-  APP.book = APP.books.find(b => b.id === (r && r.current)) || APP.books[0] || null;
+  APP.closed = !!(r && r.closed);
+  APP.book = APP.closed ? null
+    : (APP.books.find(b => b.id === (r && r.current)) || APP.books[0] || null);
 }
 
 function renderBookSwitch() {
-  const name = APP.book ? APP.book.title : '未命名作品';
+  const name = APP.book ? APP.book.title : '未打开作品';
   const elName = $('#sideBookName');
   if (elName) elName.textContent = name;
   const badge = $('#bookCount');
   if (badge) badge.textContent = APP.books.length > 1 ? String(APP.books.length) : '';
   const chip = $('#sideBook');
-  if (chip) chip.title = `当前作品：${name}（共 ${APP.books.length} 本，点击切换）`;
+  if (chip) {
+    chip.title = APP.book
+      ? `当前作品：${name}（共 ${APP.books.length} 本，点击切换）`
+      : `还没打开作品（共 ${APP.books.length} 本，点击选一本）`;
+  }
+  const more = $('.sb-more');
+  if (more) more.textContent = APP.book ? '切换 ▾' : '选择 ▾';
+  // 没打开作品时：关闭按钮收掉，作品相关的一排按钮除了「导入小说」全部置灰
+  const close = $('#btnCloseBook');
+  if (close) close.classList.toggle('hidden', !APP.book);
+  $$('#workActions button').forEach(b => {
+    if (b.id !== 'btnImport') b.disabled = !APP.book;
+  });
+  const filter = $('#sideFilter');
+  if (filter) filter.classList.toggle('hidden', !APP.book);
+  renderWelcome();   // 作品列表变了（改名 / 删除 / 新建），空白页上的卡片跟着换
 }
 
 function fmtWhen(ts) {
@@ -217,6 +264,7 @@ function render() {
   renderSidebar();
   renderBoard();
   renderInspector();
+  renderWelcome();
 }
 
 /* 按章节分组索引：章节多时每次都全量 filter + sort 会明显卡，这里建一次缓存复用 */
@@ -385,9 +433,11 @@ function renderSidebar() {
   const empty = $('#sidebarEmpty');
   empty.classList.toggle('hidden', list.length > 0);
   if (!list.length) {
-    empty.innerHTML = APP.chapters.length
-      ? `<p>没有符合条件的章节</p><p class="hint">${sideFilter === 'scenes' ? '还没有哪一章抽过分镜' : '还没有哪一章出过配图'}</p>`
-      : '<p>还没有内容</p><p class="hint">点右上角「导入小说」粘贴或拖入 txt</p>';
+    empty.innerHTML = !APP.book
+      ? '<p>还没有打开作品</p><p class="hint">在右边选一本，或导入新的小说</p>'
+      : APP.chapters.length
+        ? `<p>没有符合条件的章节</p><p class="hint">${sideFilter === 'scenes' ? '还没有哪一章抽过分镜' : '还没有哪一章出过配图'}</p>`
+        : '<p>还没有内容</p><p class="hint">点右上角「导入小说」粘贴或拖入 txt</p>';
   }
 
   const cur = APP.curChapter;
@@ -587,9 +637,16 @@ function renderBoard() {
   });
 
   const hasChapters = APP.chapters.length > 0;
-  $('#boardEmpty').classList.toggle('hidden', hasChapters);
+  // 空白页：主区整块换成「选一本 / 导入一本」的欢迎页，章头控件全收掉
+  const closed = !APP.book;
+  const welcome = $('#welcomePanel');
+  if (welcome) welcome.classList.toggle('hidden', !closed);
+  $('.board-head').classList.toggle('hidden', closed);
+  list.classList.toggle('hidden', closed);   // 空白页时把分镜区让出来给欢迎页
+  $('#boardEmpty').classList.toggle('hidden', hasChapters || closed);
   $('#boardView').classList.toggle('hidden', !hasChapters);
   $('#chapterNav').classList.toggle('hidden', !hasChapters || !ch);
+  if (closed) return;   // 欢迎页自己带按钮，下面按章渲染的逻辑都不用走
   if (!ch) {
     $('#boardTitle').textContent = '未选择章节';
     $('#boardMeta').innerHTML = '';
@@ -1330,11 +1387,53 @@ function renderBookGrid(m) {
   });
 }
 
+/* 关闭当前作品：只把界面切回空白页（后端记着这个状态，下次进来照旧是空白页）。
+   章节 / 场景 / 图片 / 角色库都留在库里，随时能从空白页点回来。 */
+async function closeBook() {
+  if (!APP.book) return;
+  const name = APP.book.title;
+  try {
+    const r = await Store.closeBook();
+    APP.books = (r && r.books) || APP.books;
+    APP.closed = true;
+    APP.book = null;
+    clearBookData();
+    render();
+    renderBookSwitch();
+    toast(`已关闭《${name}》，内容都还在作品库里`, 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+/* 空白页上的可选作品列表：点一下就当于在作品库里「打开」 */
+function renderWelcome() {
+  const host = $('#welcomeBooks');
+  if (!host) return;
+  if (APP.book) return;   // 正在看某本书时这块是隐藏的，不用建 DOM
+  host.innerHTML = '';
+  if (!APP.books.length) {
+    host.innerHTML = '<div class="note">作品库还是空的，导入一本小说就能开始。</div>';
+    return;
+  }
+  APP.books.forEach(b => {
+    const card = el('div', 'book-card');
+    card.innerHTML = `
+      <div class="bk-cover">${b.coverId ? `<img src="/api/images/${b.coverId}/thumb" alt="">` : '<span>暂无成图</span>'}</div>
+      <div class="bk-main">
+        <div class="bk-title">${esc(b.title)}</div>
+        <div class="bk-meta">${b.chapters} 章 · ${b.words} 字 · ${b.scenes} 场 · ${b.images} 图</div>
+        <div class="bk-time">最近编辑 ${fmtWhen(b.updatedAt)}</div>
+      </div>`;
+    card.onclick = () => switchBook(b.id, null);
+    host.appendChild(card);
+  });
+}
+
 async function switchBook(bid, m) {
   if (APP.book && APP.book.id === bid) return;
   try {
     const r = await Store.openBook(bid);
     APP.books = (r && r.books) || APP.books;
+    APP.closed = false;
     APP.book = (r && r.book) || APP.books.find(b => b.id === bid) || APP.book;
     await loadBookData();
     render();
@@ -1366,10 +1465,11 @@ async function deleteBook(b, m) {
     '\n\n确定删除？';
   if (!confirm(tip)) return;
   const wasCurrent = APP.book && APP.book.id === b.id;
+  const wasBlank = !APP.book;   // 空白页里删书：删光了后端会补一本空作品，得重新载入
   try {
     await Store.delBook(b.id);
     await refreshBooks();
-    if (wasCurrent) {
+    if (wasCurrent || wasBlank) {
       await loadBookData();
       render();
     }
@@ -1386,6 +1486,7 @@ async function createBlankBook() {
   try {
     const r = await Store.createBook(t.trim() || autoBookTitle(), '');
     APP.books = (r && r.books) || [];
+    APP.closed = false;
     APP.book = r.book;
     await loadBookData();
     render();
@@ -1403,22 +1504,24 @@ function openImport() {
   let pendingHash = '';    // 文件内容哈希：用来判断是不是同一本小说
   let pendingSize = 0;
   const hasContent = APP.chapters.length > 0;
-  const curTitle = APP.book ? APP.book.title : '当前作品';
+  // 空白页（没打开作品）时没有「当前作品」可覆盖，只能当新作品导入
+  const canReplace = !!(APP.book && hasContent);
+  const curTitle = APP.book ? APP.book.title : '';
   const m = openModal('导入小说', `
     <div class="note">支持直接粘贴正文，或拖入 <b>.txt / .md / .epub</b>。每本书各自保存章节、场景、图片与角色库。</div>
     <div class="import-mode" id="importMode">
       <label class="im-opt">
-        <input type="radio" name="imode" value="new" ${hasContent ? 'checked' : ''}>
+        <input type="radio" name="imode" value="new" ${canReplace ? '' : 'checked'}>
         <span><b>作为新作品导入</b><em>原来的 ${APP.books.length} 本作品完整保留，随时能切回去</em></span>
       </label>
-      <label class="im-opt">
-        <input type="radio" name="imode" value="replace" ${hasContent ? '' : 'checked'}>
+      ${APP.book ? `<label class="im-opt">
+        <input type="radio" name="imode" value="replace" ${canReplace ? 'checked' : ''}>
         <span><b>覆盖当前作品</b><em>清空《${esc(curTitle)}》的章节、场景与图片，角色库保留</em></span>
-      </label>
+      </label>` : ''}
     </div>
     <div class="mfield">
       <label>作品名<span class="lab-hint">留空则用文件名 / 自动命名</span></label>
-      <input id="importBookTitle" value="${hasContent ? '' : esc(curTitle)}" placeholder="例如：长夜将尽">
+      <input id="importBookTitle" value="${APP.book && !hasContent ? esc(curTitle) : ''}" placeholder="例如：长夜将尽">
     </div>
     <div class="drop-zone" id="dropZone">把 txt / md / epub 拖到这里，或点击选择文件</div>
     <input type="file" id="fileInput" accept=".txt,.md,.epub,text/plain,application/epub+zip" class="hidden">
@@ -5251,6 +5354,12 @@ function bind() {
 
   $('#btnImport').onclick = openImport;
   $('#sideBook').onclick = openBooks;
+  // 关闭当前作品：回到空白页（下次进来也还在空白页）
+  $('#btnCloseBook').onclick = e => { e.stopPropagation(); closeBook(); };
+  // 空白页上的三个入口
+  $('#welcomeImport').onclick = openImport;
+  $('#welcomeLibrary').onclick = openBooks;
+  $('#welcomeBlank').onclick = createBlankBook;
   $('#btnChars').onclick = openCharacters;
   $('#btnSettings').onclick = openSettings;
   $('#btnExport').onclick = exportProject;

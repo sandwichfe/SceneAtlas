@@ -298,6 +298,21 @@ def current_book_id():
 
 def set_current_book(bid):
     set_meta('currentBook', bid)
+    # 打开 / 新建作品就等于「正在看某一本」，顺手撤掉空白页状态
+    set_meta('bookClosed', 0)
+
+
+def is_book_closed():
+    """是否停在空白页：用户主动关掉当前作品时置位，下次进页面也照旧停在空白页。
+
+    注意：currentBook 仍然指向最后一本打开过的书（数据作用域不变），
+    这里只是「界面上有没有打开作品」的状态，不影响库里的任何数据。
+    """
+    return bool(get_meta('bookClosed', 0))
+
+
+def set_book_closed(flag):
+    set_meta('bookClosed', 1 if flag else 0)
 
 
 def get_book(bid=None):
@@ -427,7 +442,10 @@ def delete_book(bid):
         c.execute('DELETE FROM books WHERE id=?', (bid,))
     if not list_books():
         create_book('未命名作品')
-    set_current_book(current_book_id())
+    else:
+        # 只把「当前作品」指到还存在的书上，不动空白页状态：
+        # 在空白页里删书不该顺手把别的作品重新打开
+        set_meta('currentBook', current_book_id())
     return True
 
 
