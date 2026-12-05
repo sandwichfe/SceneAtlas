@@ -5350,7 +5350,6 @@ function bind() {
     const btn = e.target.closest('button[data-mode]');
     if (btn) setMode(btn.dataset.mode);
   };
-  $('#studioBack').onclick = () => setMode('work');
 
   $('#btnImport').onclick = openImport;
   $('#sideBook').onclick = openBooks;
