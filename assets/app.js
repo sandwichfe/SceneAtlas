@@ -2877,7 +2877,7 @@ async function copyText(text) {
   ta.remove();
 }
 
-const CUSTOM_PAGE = 24;   // 历史一次铺多少张，攒多了也不至于一次渲染几百个 img
+const CUSTOM_PAGE = 20;   // 出图历史一页多少条：后端分页给，滚到底再要下一页
 
 function openPromptLab() {
   const m = openModal('自定义出图', `
@@ -2923,9 +2923,12 @@ function openPromptLab() {
   const genBtn = m.querySelector('#plGen');
   const hist = m.querySelector('#plHistory');
   const histMore = m.querySelector('#plHistMore');
+  const histCount = m.querySelector('#plHistCount');
+  const histPane = m.querySelector('.set-pane[data-pane="hist"]');
   const lastBox = m.querySelector('#plLast');
-  let histImgs = [];        // 出图历史：最新出的在前
-  let shown = CUSTOM_PAGE;
+  let histImgs = [];        // 已取到的出图历史：最新出的在前
+  let histTotal = 0;        // 后端报的总数，用来判断还有没有下一页
+  let histLoading = false;  // 正在取页，挡住滚动 / 按钮的重复请求
 
   // 尺寸 / 工作流只在这里生效：存在浏览器里，下次打开还是上次那套，不动 settings.json
   const PL_KEY = 'sa.customImgOpts';
@@ -2962,8 +2965,8 @@ function openPromptLab() {
   function switchTab(name) {
     plTabs.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
     m.querySelectorAll('.set-pane').forEach(p => p.classList.toggle('on', p.dataset.pane === name));
-    // 历史页藏起来时量不到行高，切回来再补一次「展开」按钮
-    if (name === 'hist') markPromptOverflow();
+    // 历史页藏起来时量不到行高，切回来再补一次「展开」按钮；顺带把首屏铺满
+    if (name === 'hist') { markPromptOverflow(); fillHistPane(); }
   }
   plTabs.querySelectorAll('button').forEach(b => {
     b.onclick = () => switchTab(b.dataset.tab);
@@ -3069,15 +3072,9 @@ function openPromptLab() {
     });
   }
 
-  // 历史一行一张：缩图 + 出图词（原样留着，可选中复制）+ 时间；只铺前 shown 张，多的点「加载更多」
-  function paintHistory() {
-    m.querySelector('#plHistCount').textContent = histImgs.length ? `共 ${histImgs.length} 张` : '';
-    histMore.classList.toggle('hidden', histImgs.length <= shown);
-    if (!histImgs.length) {
-      hist.innerHTML = '<div class="note">还没有出图记录。到「出图」页写一条提示词出图，就会留在这里。</div>';
-      return;
-    }
-    hist.innerHTML = `<div class="pl-hist-list">${histImgs.slice(0, shown).map(im => `
+  // 历史一行一张：缩图 + 出图词（原样留着，可选中复制）+ 时间
+  function histRowHtml(im) {
+    return `
       <div class="pl-hist-row" data-iid="${im.id}">
         <img class="pl-hist-thumb" src="${im.thumbUrl}" loading="lazy" alt="" title="点击看大图">
         <div class="pl-hist-body">
@@ -3089,60 +3086,132 @@ function openPromptLab() {
           <button class="mini-btn" data-dl="${im.id}" title="下载原图">下载</button>
           <button class="mini-btn pl-hist-del" data-del="${im.id}" title="删除这张">✕</button>
         </div>
-      </div>`).join('')}</div>`;
-    // 缩略图点开大图；出图词那栏留给人选中复制，点它不跳预览
-    hist.querySelectorAll('.pl-hist-row').forEach(row => {
+      </div>`;
+  }
+
+  // 铺历史：append=true 只把新一页接在列表后面，否则整段重画（首屏 / 删除后）
+  function paintHistory(rows, append) {
+    histCount.textContent = histTotal ? `共 ${histTotal} 张` : '';
+    if (!histImgs.length) {
+      hist.innerHTML = '<div class="note">还没有出图记录。到「出图」页写一条提示词出图，就会留在这里。</div>';
+      syncHistMore();
+      return;
+    }
+    const html = rows.map(histRowHtml).join('');
+    const wrap = append ? hist.querySelector('.pl-hist-list') : null;
+    if (wrap) wrap.insertAdjacentHTML('beforeend', html);
+    else hist.innerHTML = `<div class="pl-hist-list">${html}</div>`;
+    bindHistRows(wrap || hist);
+    syncHistMore();
+    markPromptOverflow();
+  }
+
+  // 缩略图点开大图；出图词那栏留给人选中复制，点它不跳预览
+  function bindHistRows(box) {
+    box.querySelectorAll('.pl-hist-row').forEach(row => {
       row.querySelector('.pl-hist-thumb').onclick = () => {
         const im = histImgs.find(x => x.id === row.dataset.iid);
         if (im) previewImage(im.url, im.prompt || '自定义出图');
       };
     });
-    hist.querySelectorAll('[data-more]').forEach(btn => {
+    box.querySelectorAll('[data-more]').forEach(btn => {
       btn.onclick = () => {
         const p = btn.closest('.pl-hist-body').querySelector('.pl-hist-prompt');
         btn.textContent = p.classList.toggle('open') ? '收起' : '展开';
       };
     });
-    markPromptOverflow();
-    hist.querySelectorAll('[data-copy]').forEach(btn => {
+    box.querySelectorAll('[data-copy]').forEach(btn => {
       btn.onclick = e => {
         e.stopPropagation();
         const im = histImgs.find(x => x.id === btn.dataset.copy);
         if (im) copyText(im.prompt);
       };
     });
-    hist.querySelectorAll('[data-dl]').forEach(btn => {
+    box.querySelectorAll('[data-dl]').forEach(btn => {
       btn.onclick = e => {
         e.stopPropagation();
         const im = histImgs.find(x => x.id === btn.dataset.dl);
         if (im) downloadImg(im);
       };
     });
-    hist.querySelectorAll('[data-del]').forEach(btn => {
+    box.querySelectorAll('[data-del]').forEach(btn => {
       btn.onclick = async e => {
         e.stopPropagation();
         if (!confirm('删除这张图？删了就找不回来了')) return;
+        const id = btn.dataset.del;
         try {
-          await Store.del('images', btn.dataset.del);
-          await loadHistory();
-          if (btn.dataset.del === lastId) paintLast(null);   // 删的正好是下面那张，结果卡也跟着收掉
+          await Store.del('images', id);
+          // 本地先摘掉这一条，别为了删一张把已翻过的页全丢回第一页
+          histImgs = histImgs.filter(x => x.id !== id);
+          histTotal = Math.max(0, histTotal - 1);
+          paintHistory(histImgs, false);
+          if (id === lastId) paintLast(null);   // 删的正好是下面那张，结果卡也跟着收掉
           toast('已删除', 'ok');
+          fillHistPane();                        // 少了一条，后面还有就顺手补上
         } catch (err) { toast(err.message, 'err'); }
       };
     });
   }
 
-  async function loadHistory() {
-    try {
-      histImgs = (await API.customImages()) || [];
-    } catch (e) {
-      hist.innerHTML = `<div class="note err">历史没取到：${esc(e.message)}</div>`;
-      return;
-    }
-    paintHistory();
+  // 「加载更多」按钮：还有下一张才露面，读取中改成文案
+  function syncHistMore() {
+    const left = Math.max(0, histTotal - histImgs.length);
+    histMore.classList.toggle('hidden', left <= 0);
+    histMore.disabled = histLoading;
+    histMore.textContent = histLoading ? '读取中…' : `加载更多（还有 ${left} 张）`;
   }
 
-  histMore.onclick = () => { shown += CUSTOM_PAGE; paintHistory(); };
+  const hasMoreHist = () => histImgs.length < histTotal;
+
+  // 取一页历史：reset 从第一页重来，否则接着已取到的条数往后要
+  async function loadHistory(reset) {
+    if (histLoading) return;
+    histLoading = true;
+    const offset = reset ? 0 : histImgs.length;
+    if (reset) hist.innerHTML = '<div class="note">读取中…</div>';
+    syncHistMore();
+    let items = [];
+    try {
+      const page = (await API.customImages(offset, CUSTOM_PAGE)) || {};
+      items = page.items || [];
+      // 翻页期间新出的图会把后面的整体往后挤，按 id 去重，免得同一张出现两回
+      const seen = new Set(histImgs.map(x => x.id));
+      histImgs = reset ? items : histImgs.concat(items.filter(im => !seen.has(im.id)));
+      histTotal = typeof page.total === 'number' ? page.total : histImgs.length;
+      if (!items.length) histTotal = histImgs.length;   // 后端说没了就收口，别一直往后要
+    } catch (e) {
+      histLoading = false;
+      syncHistMore();
+      if (reset) hist.innerHTML = `<div class="note err">历史没取到：${esc(e.message)}</div>`;
+      else toast('下一页没取到：' + e.message, 'err');
+      return;
+    }
+    histLoading = false;
+    paintHistory(reset ? histImgs : items, !reset);
+  }
+
+  function loadMore() {
+    if (histLoading || !hasMoreHist()) return Promise.resolve();
+    return loadHistory(false);
+  }
+
+  // 一页没铺满容器（窗口高、条数少）时主动往后取，直到能滚起来或取完
+  async function fillHistPane() {
+    for (let i = 0; i < 20; i++) {
+      if (histLoading || !hasMoreHist()) return;
+      if (histPane.scrollHeight > histPane.clientHeight + 8) return;
+      const before = histImgs.length;
+      await loadMore();
+      if (histImgs.length === before) return;   // 没拿到新条就别空转
+    }
+  }
+
+  // 历史页滚到离底不远就自动要下一页；「加载更多」按钮留着给键盘 / 触控兜底
+  histPane.addEventListener('scroll', () => {
+    if (!hasMoreHist()) return;
+    if (histPane.scrollTop + histPane.clientHeight >= histPane.scrollHeight - 160) loadMore();
+  });
+  histMore.onclick = () => loadMore();
 
   // 出一张自定义图：opts 是这次的尺寸 / 工作流，后端会按它盖掉设置里的值；
   // 出完把结果显示在下面，历史照旧存一份
@@ -3166,8 +3235,7 @@ function openPromptLab() {
       } finally {
         await log.stop();
       }
-      shown = Math.max(shown, CUSTOM_PAGE);   // 新图在历史第一条，保证它被铺出来
-      await loadHistory();
+      await loadHistory(true);   // 新图在历史第一条，重取第一页就能看到
       const fresh = histImgs.find(x => x.id === (done && done.imageId)) || histImgs[0];
       paintLast(fresh);
       lastBox.scrollIntoView({ block: 'start' });   // 结果卡在顶部，出完直接滚过去看
@@ -3209,7 +3277,7 @@ function openPromptLab() {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); genBtn.click(); }
   };
 
-  loadHistory();   // 打开弹窗就把历史铺出来，不用先出图才看得到
+  loadHistory(true);   // 打开弹窗就取第一页历史，不用先出图才看得到
   promptBox.focus();
 }
 

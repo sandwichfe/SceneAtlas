@@ -85,7 +85,9 @@ const API = (() => {
 
     // 自定义出图：不挂分镜/选段，出的图按作品存进「出图历史」
     customGenerate: (payload) => call('/api/custom/generate', JSON_OPTS('POST', payload)),
-    customImages: () => call('/api/custom/images'),
+    // 出图历史分页取：offset 往后翻，一页 20 条
+    customImages: (offset = 0, limit = 20) =>
+      call(`/api/custom/images?offset=${offset}&limit=${limit}`),
 
     // 原文选段配图：和分镜是两套数据，接口也分开
     listSnips: (chapterId) => call('/api/snips' + (chapterId ? '?chapterId=' + encodeURIComponent(chapterId) : '')),

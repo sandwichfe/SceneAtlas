@@ -205,9 +205,16 @@ def snips_delete(sid: str):
 # ---------------- 自定义出图（不挂分镜/选段，只按作品留历史） ----------------
 # 提示词台出来的图存这里：images.kind='custom'，历史列表按时间倒序取。
 
+CUSTOM_PAGE_SIZE = 20   # 历史一页多少条，前端滚到底再来要下一页
+
+
 @router.get('/api/custom/images')
-def custom_images():
-    return db.list_images(kind='custom')
+def custom_images(offset: int = 0, limit: int = CUSTOM_PAGE_SIZE):
+    """出图历史分页：一页 20 条，回当页的图 + 总数，前端滚到底自动取下一页。"""
+    offset = max(0, offset)
+    limit = max(1, min(limit, 60))
+    items, total = db.page_images(kind='custom', offset=offset, limit=limit)
+    return {'items': items, 'total': total, 'offset': offset, 'limit': limit}
 
 
 def _custom_opts(raw):

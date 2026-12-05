@@ -958,6 +958,24 @@ def list_images(scene_id=None, snip_id=None, kind=None):
     return [image_out(r) for r in rows]
 
 
+def page_images(kind=None, offset=0, limit=20):
+    """图库按时间倒序分页：回这一页的图 + 总数，前端滚到底再要下一页。
+
+    排序后面再挂 id 兜底：同一毫秒落库的两张图顺序才稳定，翻页不会重样或漏张。
+    """
+    where, args = 'book_id=?', [current_book_id()]
+    if kind:
+        where += ' AND kind=?'
+        args.append(kind)
+    with conn() as c:
+        total = c.execute('SELECT COUNT(*) FROM images WHERE ' + where, args).fetchone()[0]
+        rows = c.execute(
+            'SELECT * FROM images WHERE ' + where +
+            ' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?',
+            args + [int(limit), max(0, int(offset))]).fetchall()
+    return [image_out(r) for r in rows], total
+
+
 def delete_image(img_id):
     with conn() as c:
         r = c.execute('SELECT path, thumb_path FROM images WHERE id=?', (img_id,)).fetchone()
