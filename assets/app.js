@@ -2991,12 +2991,6 @@ function openPromptLab() {
         <button id="plGen" class="btn primary pl-gen">出图</button>
       </div>
     </div>
-    <div id="plIdeas" class="pl-ideas">
-      <button class="pl-idea" data-idea="cinematic still, rainy neon street, a lone woman under an umbrella, 35mm">雨夜霓虹 · 独行</button>
-      <button class="pl-idea" data-idea="misty ancient temple at dawn, dark tiled eaves, ink-wash minimal, soft fog">古寺晨雾 · 水墨</button>
-      <button class="pl-idea" data-idea="product shot of a ceramic teapot, soft studio light, seamless beige backdrop">陶壶 · 静物棚拍</button>
-      <button class="pl-idea" data-idea="isometric diorama of a tiny bookshop, warm lamps, autumn leaves, high detail">微缩书店 · 等距</button>
-    </div>
     <div class="pl-params">
       <div class="chip-picker pl-ratio" id="plRatio">${SIZE_RATIOS.map(k => {
         const [a, b] = k.split(':').map(Number);
@@ -3039,6 +3033,7 @@ function openPromptLab() {
         <button id="plHistMore" class="mini-btn hidden">加载更多</button>
       </div>
       <div id="plHistory" class="pl-hist"><div class="note">读取中…</div></div>
+      <button id="plHistTop" class="pl-hist-top hidden" title="回到顶部" aria-label="回到顶部">↑ 顶部</button>
     </div>
   `;
   $('#studioBody').appendChild(m);
@@ -3057,7 +3052,7 @@ function openPromptLab() {
   const pendBox = m.querySelector('#plPending');       // 历史页顶部：进行中 / 失败的任务行
   const queueBar = m.querySelector('#plQueue');        // 出图页顶部：出图中 / 排队中的一条提示
   const histViewBtn = m.querySelector('#plHistView');  // 历史：列表 / 网格切换
-  const ideasBox = m.querySelector('#plIdeas');        // 提示词框空着时的示例词
+  const histTop = m.querySelector('#plHistTop');      // 历史：滚下去以后回到顶部
   const sumBtn = m.querySelector('#plSummary');        // 参数摘要：点开才露出档位 / 数量 / 模板
   const sumText = m.querySelector('#plSummaryText');
   const moreBox = m.querySelector('#plMore');
@@ -3166,20 +3161,6 @@ function openPromptLab() {
     m.querySelector(sel).addEventListener('click', paintSummary));
   paintSummary();
 
-  // 示例词：框空着才露面，点一下填进去；填完就收起来，不挡视线
-  function syncIdeas() {
-    ideasBox.classList.toggle('hidden', !!promptBox.value.trim());
-  }
-  ideasBox.querySelectorAll('[data-idea]').forEach(b => {
-    b.onclick = () => {
-      promptBox.value = b.dataset.idea;
-      promptBox.focus();
-      promptBox.setSelectionRange(promptBox.value.length, promptBox.value.length);
-      syncIdeas();
-    };
-  });
-  syncIdeas();
-
   // 提示词历史：↑ 调出上一条，再按继续往前翻，↓ 往回收；只存最近 20 条
   const PH_KEY = 'sa.promptHist';
   let promptHist = [];
@@ -3195,7 +3176,7 @@ function openPromptLab() {
     try { localStorage.setItem(PH_KEY, JSON.stringify(promptHist)); } catch (e) { /* 隐私模式 */ }
   }
   // 用户自己动手改了框里的字，就把「翻历史」的游标收掉
-  promptBox.addEventListener('input', () => { phIdx = -1; syncIdeas(); });
+  promptBox.addEventListener('input', () => { phIdx = -1; });
 
   // 历史列表 / 网格：只切 class，行还是同一份 DOM，绑定不用重写
   let histView = 'list';
@@ -3223,6 +3204,7 @@ function openPromptLab() {
       markPromptOverflow(hist);
       markPromptOverflow(pendBox);
       fillHistPane();
+      syncHistTop();   // 从别的 tab 切回来时按当前滚动位置补一次显隐
     }
   }
   plTabs.querySelectorAll('button').forEach(b => {
@@ -3848,6 +3830,7 @@ function openPromptLab() {
         : '还没有出图记录。到「出图」页写一条提示词出图，就会留在这里。') + '</div>';
       histGroups = [];
       syncHistMore();
+      syncHistTop();
       return;
     }
     const groups = groupImages(rows);
@@ -3863,6 +3846,7 @@ function openPromptLab() {
     bindHistRows(wrap || hist);
     syncHistMore();
     markPromptOverflow(hist);
+    syncHistTop();   // 重画后滚动位置可能已经归零，按钮跟着收/放
   }
 
   // 缩略图点开大图；出图词那栏留给人选中复制，点它不跳预览
@@ -4036,7 +4020,6 @@ function openPromptLab() {
     markCount();
     rememberOpts();
     paintSummary();
-    syncIdeas();
     closeModal();
     switchTab('make');
     promptBox.focus();
@@ -4111,11 +4094,17 @@ function openPromptLab() {
     }
   }
 
-  // 历史页滚到离底不远就自动要下一页；「加载更多」按钮留着给键盘 / 触控兜底
+  // 历史页滚到离底不远就自动要下一页；「加载更多」按钮留着给键盘 / 触控兜底。
+  // 「回到顶部」也跟着滚动出现：翻过一屏才给，别在顶部白占一块地方。
+  function syncHistTop() {
+    histTop.classList.toggle('hidden', histPane.scrollTop < 320);
+  }
   histPane.addEventListener('scroll', () => {
+    syncHistTop();
     if (!hasMoreHist()) return;
     if (histPane.scrollTop + histPane.clientHeight >= histPane.scrollHeight - 160) loadMore();
   });
+  histTop.onclick = () => histPane.scrollTo({ top: 0, behavior: 'smooth' });
   histMore.onclick = () => loadMore();
 
   // 框里写什么就送什么：不拼风格词、不过模型；宽高按后端口径对齐后一起送出去。
@@ -4147,7 +4136,6 @@ function openPromptLab() {
     if (!await submitTask(p, opts, genBtn)) return;   // 提交失败：提示词留着，别清
     promptBox.value = '';                             // 提交完就清空，接着写下一条
     promptBox.focus();
-    syncIdeas();                                      // 框空了，示例词重新露面
     toast('已提交，出图中 · 可以接着写下一条', 'ok');
   };
   // Ctrl / ⌘ + Enter 直接出图，回车仍然正常换行；↑ / ↓ 翻提示词历史
@@ -4158,12 +4146,10 @@ function openPromptLab() {
       phIdx = Math.min(promptHist.length - 1, phIdx + 1);
       promptBox.value = promptHist[phIdx];
       promptBox.setSelectionRange(promptBox.value.length, promptBox.value.length);
-      syncIdeas();
     } else if (e.key === 'ArrowDown' && phIdx >= 0) {
       e.preventDefault();
       phIdx -= 1;
       promptBox.value = phIdx >= 0 ? promptHist[phIdx] : '';
-      syncIdeas();
     }
   };
 

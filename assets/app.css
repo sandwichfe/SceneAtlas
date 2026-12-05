@@ -913,15 +913,6 @@ mark.hl.on::before { color: #fff; }
 }
 .pl-prompt-foot .pl-gen { flex: 0 0 auto; min-width: 108px; }
 
-/* 提示词框空着时的示例词：点一下填进去，框里一有内容就收起 */
-.pl-ideas { display: flex; flex-wrap: wrap; gap: 6px; }
-.pl-idea {
-  font-size: 11.5px; padding: 3px 9px; border-radius: 20px;
-  border: 1px dashed var(--line-2); background: transparent; color: var(--muted);
-  transition: .12s;
-}
-.pl-idea:hover { border-style: solid; border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
-
 /* 参数区：比例常驻（形状比文字更快认出构图），分辨率 / 数量 / 模板收进摘要 */
 .pl-params { display: flex; flex-direction: column; gap: 8px; }
 .pl-ratio { gap: 6px; }
@@ -955,6 +946,15 @@ mark.hl.on::before { color: #fff; }
   outline: 2px solid var(--accent); outline-offset: 2px;
 }
 .pl-direct textarea:focus { box-shadow: 0 0 0 3px rgba(154, 107, 24, .12); }
+
+/* 历史翻长了给个回顶：sticky 在滚动容器底部，翻过一屏才出现（JS 控制 hidden） */
+.pl-hist-top {
+  position: sticky; bottom: 12px; align-self: flex-end; z-index: 3;
+  padding: 5px 11px; border-radius: 16px;
+  border: 1px solid var(--line-2); background: var(--panel); color: var(--ink-2);
+  font-size: 11.5px; box-shadow: var(--shadow);
+}
+.pl-hist-top:hover { border-color: var(--accent); color: var(--accent); }
 
 /* 出图历史：一行一张，缩图在左、出图词在右，行尾是复制/删除 */
 .pl-hist-head {
