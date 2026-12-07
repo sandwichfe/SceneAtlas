@@ -104,6 +104,47 @@ def _job_count(job_opts):
     return max(1, min(8, n))
 
 
+def _store_image(job, data, seed_used, meta):
+    """一张出好的图落盘入库，返回 (图片 id, 文件名)。
+
+    一次出多张时每张都会立刻调到这里：图和缩略图先写下去，再写 images 记录。
+    前端轮询 job.image_ids 就能马上看到这一张，不用等整批结束。
+    代价是中途失败 / 取消时已出的图会留在历史里，不再整批回滚。
+    """
+    iid = db.new_id('img')
+    fname = iid + '.png'
+    path = os.path.join(db.IMG_DIR, fname)
+    with open(path, 'wb') as f:
+        f.write(data)
+    thumb = iid + '.jpg'
+    save_thumb(path, os.path.join(db.THUMB_DIR, thumb))
+
+    # 三种图只差挂载位置，先拼公共字段，再按 kind 补上归属
+    rec = {'id': iid, 'path': fname, 'thumb_path': thumb, 'kind': 'scene',
+           'chapter_id': None, 'scene_id': None, 'snip_id': None,
+           'prompt': job['prompt'], 'seed': seed_used, 'meta': meta}
+    if job.get('kind') == 'snip' and job.get('snipId'):
+        # 原文选段配图：只挂 images.snip_id，不碰 scenes，两套图互不影响
+        snip = db.get_snip(job['snipId'])
+        rec.update(kind='snip', snip_id=job['snipId'],
+                   chapter_id=(snip or {}).get('chapterId'))
+        db.add_image(rec)
+    elif job.get('kind') == 'custom':
+        # 出图台：不挂场景也不挂选段，历史是全局的（STUDIO_BOOK），
+        # 和两套配图完全分开，换作品也看得到同一份出图记录
+        rec.update(kind='custom', book_id=db.STUDIO_BOOK)
+        db.add_image(rec)
+    else:
+        scene = db.get_scene(job['sceneId'])
+        rec.update(scene_id=job['sceneId'], chapter_id=(scene or {}).get('chapterId'))
+        db.add_image(rec)
+        if scene:
+            scene['latestImageId'] = iid
+            scene['imageCount'] = (scene.get('imageCount') or 0) + 1
+            db.put_scene(scene)
+    return iid, fname
+
+
 async def run_job(job):
     jid = job['id']
     img_cfg = _apply_job_opts(load_settings()['image'], job.get('opts'))
@@ -151,7 +192,8 @@ async def run_job(job):
             raise Canceled()
 
         # 一次出几张：数量在 opts.count 里（前端的「出图数量」）。串行一张一张出，
-        # 全部出完再一起入库——中途失败不会在历史里留下「半批」图
+        # 每出一张就落盘入库并写回 job.image_ids：前端能立刻看到已出的那几张，
+        # 不用等整批结束。代价是中途失败 / 取消时已出的图会留在历史里（不再整批丢弃）
         count = _job_count(jopts)
         # 出图参数快照：跟着图片一起落库，历史里能回看「这张是用哪份模板、多大、什么比例出的」。
         # 存快照而不是事后读设置：全局参数改过了，旧图仍能还原当时那套
@@ -173,7 +215,7 @@ async def run_job(job):
         if count > 1:
             note('本次共 %d 张，一张一张出' % count)
 
-        outs = []
+        saved = []
         for idx in range(count):
             if jid in CANCELED:
                 raise Canceled()
@@ -226,50 +268,18 @@ async def run_job(job):
             if count > 1:
                 # 同一批用 job id 串起来：历史里按批合成一行，点开能看这一批的每张
                 meta = dict(meta, batch=jid, index=idx, count=count)
-            outs.append((data, seed_used, dict(meta, params=params)))
-
-        if jid in CANCELED:
-            raise Canceled()
-
-        saved = []
-        for data, seed_used, meta in outs:
-            iid = db.new_id('img')
-            fname = iid + '.png'
-            path = os.path.join(db.IMG_DIR, fname)
-            with open(path, 'wb') as f:
-                f.write(data)
-            thumb = iid + '.jpg'
-            save_thumb(path, os.path.join(db.THUMB_DIR, thumb))
-
-            # 三种图只差挂载位置，先拼公共字段，再按 kind 补上归属
-            rec = {'id': iid, 'path': fname, 'thumb_path': thumb, 'kind': 'scene',
-                   'chapter_id': None, 'scene_id': None, 'snip_id': None,
-                   'prompt': job['prompt'], 'seed': seed_used, 'meta': meta}
-            if job.get('kind') == 'snip' and job.get('snipId'):
-                # 原文选段配图：只挂 images.snip_id，不碰 scenes，两套图互不影响
-                snip = db.get_snip(job['snipId'])
-                rec.update(kind='snip', snip_id=job['snipId'],
-                           chapter_id=(snip or {}).get('chapterId'))
-                db.add_image(rec)
-            elif job.get('kind') == 'custom':
-                # 出图台：不挂场景也不挂选段，历史是全局的（STUDIO_BOOK），
-                # 和两套配图完全分开，换作品也看得到同一份出图记录
-                rec.update(kind='custom', book_id=db.STUDIO_BOOK)
-                db.add_image(rec)
-            else:
-                scene = db.get_scene(job['sceneId'])
-                rec.update(scene_id=job['sceneId'], chapter_id=(scene or {}).get('chapterId'))
-                db.add_image(rec)
-                if scene:
-                    scene['latestImageId'] = iid
-                    scene['imageCount'] = (scene.get('imageCount') or 0) + 1
-                    db.put_scene(scene)
+            # 一张出完就入库存盘，并把 id 追加到 job.image_ids：
+            # 出图台的任务行轮询到新 id 就能立刻把这张显示出来
+            iid, fname = _store_image(job, data, seed_used, dict(meta, params=params))
             saved.append(iid)
+            db.update_job(jid, image_id=iid, image_ids=json.dumps(saved))
+            if job.get('kind') == 'snip' and job.get('snipId'):
+                db.recount_snip_images(job['snipId'])   # 封面 / 张数每张都跟着更新
             # 先写日志再改状态：前端一看到 done 就停止轮询，日志得赶在那之前落地
             note('已保存 %s（%d KB，seed %s）' % (fname, round(len(data) / 1024), seed_used))
 
-        if job.get('kind') == 'snip' and job.get('snipId'):
-            db.recount_snip_images(job['snipId'])   # 按整批重算，别每张算一次
+        if jid in CANCELED:
+            raise Canceled()
 
         db.update_job(jid, status='done', stage='完成',
                       image_id=saved[-1], image_ids=json.dumps(saved))

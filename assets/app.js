@@ -3406,13 +3406,20 @@ function openPromptLab() {
           <div class="pl-skel-core">
             <span class="pl-ring"></span>
             <div class="pl-skel-stage"></div>
-            <div class="pl-skel-hint">${w} × ${h}${+it.count > 1 ? ` · ${+it.count} 张` : ''}</div>
+            <div class="pl-skel-hint"></div>
             <div class="pl-skel-time"></div>
           </div>
         </div>`;
     }
     skelBox.querySelector('.pl-skel-stage').textContent = pendStageText(it);
     skelBox.querySelector('.pl-skel-time').textContent = elapsedText(it.createdAt);
+    // 一次出多张时把「已出几张」写在这一行：图会一张张落到历史里，这里给个进度
+    const hint = skelBox.querySelector('.pl-skel-hint');
+    if (hint) {
+      const n = +it.count || 1;
+      const done = Math.min(n, (it.imageIds || []).length);
+      hint.textContent = `${w} × ${h}` + (n > 1 ? ` · ${done}/${n} 张` : '');
+    }
   }
 
   // 失败不只在历史里留一行：结果位放一张能直接重试的卡，用户不用翻列表
@@ -3467,6 +3474,29 @@ function openPromptLab() {
   // 「展开 / 收起」：提示词折行时才露出来，胶囊样式比一行小字更好认
   const moreBtnHtml = `<button class="pl-hist-more hidden" data-more aria-expanded="false" title="展开整段出图词"><span class="pl-more-txt">展开全文</span><span class="pl-more-caret" aria-hidden="true">▾</span></button>`;
 
+  // 进行中行的缩略图位：已经出的几张先铺出来，没出的留一个转圈位。
+  // 后端每出一张就把 id 写回 job.imageIds，轮询到新 id 就补一张进来。
+  function pendShotsInner(it) {
+    const ids = it.imageIds || [];
+    const total = Math.max(1, +it.count || 1);
+    const shots = ids.map(id =>
+      `<img class="pl-hist-thumb" data-iid="${esc(id)}" src="/api/images/${esc(id)}/thumb"
+            loading="lazy" alt="" title="点击看大图">`).join('');
+    const wait = ids.length < total
+      ? '<div class="pl-hist-thumb pl-pend-slot"><span class="pl-ring"></span></div>' : '';
+    return shots + wait;
+  }
+  const pendShotsHtml = it => `<div class="pl-hist-thumbs pl-pend-shots">${pendShotsInner(it)}</div>`;
+
+  function bindShotPreview(box, it) {
+    box.querySelectorAll('img[data-iid]').forEach(img => {
+      img.onclick = e => {
+        e.stopPropagation();
+        previewImage('/api/images/' + img.dataset.iid + '/file', it.prompt || '');
+      };
+    });
+  }
+
   function pendRowHtml(it) {
     const w = +it.width > 0 ? +it.width : 1024;
     const h = +it.height > 0 ? +it.height : 576;
@@ -3474,7 +3504,7 @@ function openPromptLab() {
     const n = +it.count > 1 ? +it.count : 1;
     return `
       <div class="pl-hist-row pl-pend" data-pid="${it.id}">
-        <div class="pl-hist-thumb pl-pend-thumb"><span class="pl-ring"></span></div>
+        ${pendShotsHtml(it)}
         <div class="pl-hist-body">
           <p class="pl-hist-prompt">${esc(it.prompt || '')}</p>
           <div class="pl-hist-tags">
@@ -3541,11 +3571,23 @@ function openPromptLab() {
       if (stage) stage.textContent = pendStageText(it);
       const time = row.querySelector('.pl-pend-time');
       if (time) time.textContent = elapsedText(it.createdAt);
+      // 已出的张数变了才重铺缩略图：每轮都重画会让图片闪一下、还可能打断放大
+      const shots = row.querySelector('.pl-pend-shots');
+      if (shots && shots.querySelectorAll('img[data-iid]').length !== (it.imageIds || []).length) {
+        shots.innerHTML = pendShotsInner(it);
+        bindShotPreview(shots, it);
+      }
       const badge = row.querySelector('.pl-pend-badge');
       if (badge) {
         const queued = it.status === 'queued';
         badge.textContent = queued ? '排队中' : '出图中';
         badge.classList.toggle('queued', queued);
+      }
+      // 「4 张」→「2/4 张」：不用数缩略图也知道还剩几张
+      const countTag = row.querySelector('.pl-tag.count');
+      if (countTag && +it.count > 1) {
+        const done = Math.min(+it.count, (it.imageIds || []).length);
+        countTag.textContent = done ? `${done}/${it.count} 张` : `${it.count} 张`;
       }
     });
     paintStage();   // 骨架上的阶段 / 用时跟着一起走
@@ -3578,6 +3620,8 @@ function openPromptLab() {
         pendFails = pendFails.filter(x => x.id !== fid);
         paintPending();
       };
+      const shots = row.querySelector('.pl-pend-shots');
+      if (shots) bindShotPreview(shots, it);
     });
   }
 
@@ -3664,6 +3708,8 @@ function openPromptLab() {
       stage: it.stage || (it.status === 'queued' ? '排队中' : '出图中'),
       createdAt: it.createdAt || Date.now(),
       width: it.width, height: it.height, count: it.count || 1,
+      // 已经出好的那几张：每轮轮询都可能变多，进行中行据此一张一张补缩略图
+      imageIds: Array.isArray(it.imageIds) ? it.imageIds : [],
       waiting: it.waiting || 0,
     }));
     items.forEach(x => serverSeen.add(x.id));
@@ -3675,51 +3721,77 @@ function openPromptLab() {
   }
 
   // 一个任务从「进行中」消失之后：取最终状态，成功就把它变成历史里的第一行
-  async function settleJob(jobId) {
-    const opts = optsOf.get(jobId) || {};
+  async function settleJob(jobId, opts0) {
+    const opts = opts0 || optsOf.get(jobId) || {};
     let j;
     try { j = await API.getJob(jobId); } catch (e) { return; }
     optsOf.delete(jobId);
     pendOpen.delete(jobId);
     serverSeen.delete(jobId);
     if (logWatch && logWatchJob === jobId) { logWatch.stop(); logWatch = null; logWatchJob = ''; }
-    if (j.status === 'done' && (j.imageId || (j.imageIds && j.imageIds.length))) {
-      // 一次出多张时 imageIds 有全部 id；老任务只有 imageId
-      const ids = (j.imageIds && j.imageIds.length) ? j.imageIds : [j.imageId];
-      let imgs = [];
+    // 一次出多张时 imageIds 有全部 id；老任务只有 imageId。
+    // 逐张入库后，失败 / 取消的任务也可能已经出了几张，一起收进历史，别白出
+    const ids = (j.imageIds && j.imageIds.length) ? j.imageIds : (j.imageId ? [j.imageId] : []);
+    let imgs = [];
+    if (ids.length) {
       try {
         imgs = (await Promise.all(ids.map(id => API.image(id).catch(() => null)))).filter(Boolean);
       } catch (e) { /* 下面退回重取首页 */ }
-      if (!imgs.length) { await loadHistory(true); imgs = histImgs.slice(0, ids.length); }
+      if (!imgs.length && j.status === 'done') {
+        await loadHistory(true);
+        imgs = histImgs.slice(0, ids.length);
+      }
       if (imgs.length) {
         imgs.forEach(im => optsOf.set(im.id, opts));   // 「再来一张」用这批自己的参数
         prependHistoryGroup(imgs);
-        paintLast(imgs[0], opts, imgs);
+        if (j.status === 'done') paintLast(imgs[0], opts, imgs);
       }
+    }
+    if (j.status === 'done') {
       toast(imgs.length > 1
         ? `出图完成，${imgs.length} 张已存入出图历史`
         : '出图完成，已存入出图历史', 'ok');
     } else if (j.status === 'failed') {
       pendFails.unshift({ id: jobId, prompt: j.prompt || '', error: j.error || '出图失败', opts });
       paintPending();
-      toast('出图失败：' + (j.error || '未知原因'), 'err');
+      toast(imgs.length
+        ? `出图中断，已出的 ${imgs.length} 张已存入出图历史`
+        : '出图失败：' + (j.error || '未知原因'), 'err');
+    } else if (imgs.length) {
+      // canceled：用户自己取消的，任务行静默收掉；已经出的那几张留下来并说一声
+      toast(`已取消，已出的 ${imgs.length} 张已存入出图历史`, 'ok');
+    } else {
+      toast('已取消', 'ok');
     }
-    // canceled：用户自己取消的，静默收掉
   }
 
-  // 新出的一批插到已完成列表最上面：不整表重画，滚动位置和展开态都不动
+  // 新出的一批插到已完成列表最上面：不整表重画，滚动位置和展开态都不动。
+  // 中途刷新过页面时，同一批的前几张可能已经在历史里了：合并成完整的一行，
+  // 而不是再插一条同样 batch 的行（那样会看到两条「半批」）
   function prependHistoryGroup(images) {
+    const g = groupImages(images)[0];
+    if (!g) return;
     const have = new Set(histImgs.map(x => x.id));
-    const fresh = images.filter(im => !have.has(im.id));
-    if (!fresh.length) return;
+    const fresh = g.images.filter(im => !have.has(im.id));
     histImgs = fresh.concat(histImgs);
     histTotal = Math.max(histTotal + fresh.length, histImgs.length);
-    const g = groupImages(fresh)[0];
     const wrap = hist.querySelector('.pl-hist-list');
     if (!wrap) { paintHistory(histImgs, false); return; }   // 之前是空列表，整段重画
+    const oldRow = g.batch
+      ? wrap.querySelector(`.pl-hist-row[data-key="${g.key}"]`) : null;
+    if (!fresh.length && !oldRow) return;
     const tmp = document.createElement('div');
     tmp.innerHTML = histRowHtml(g);
     const row = tmp.firstElementChild;
+    if (oldRow) {
+      oldRow.replaceWith(row);                 // 原地换成完整的一批
+      const gi = histGroups.findIndex(x => x.key === g.key);
+      if (gi >= 0) histGroups[gi] = g; else histGroups.unshift(g);
+      bindHistRow(row);
+      syncHistMore();
+      paintHistCount();
+      return;
+    }
     row.classList.add('flash');
     const atTop = histPane.scrollTop < 8;
     wrap.prepend(row);
@@ -3751,13 +3823,15 @@ function openPromptLab() {
     try {
       const r = await API.cancelJob(jobId);
       if (r && r.ok) {
+        const opts = optsOf.get(jobId) || {};   // settleJob 收尾时还要用（部分已出的图要挂参数）
         pendings = pendings.filter(x => x.id !== jobId);   // 本地先摘掉，下一轮轮询也对得上
         optsOf.delete(jobId);
         pendOpen.delete(jobId);
         serverSeen.delete(jobId);
         if (logWatch && logWatchJob === jobId) { logWatch.stop(); logWatch = null; logWatchJob = ''; }
         paintPending();
-        toast('已取消', 'ok');
+        // 取消前已经出的那几张不丢：收进历史；一张都没出就只提示「已取消」
+        settleJob(jobId, opts).catch(() => {});
       }
     } catch (e) { toast(e.message, 'err'); }
   }
@@ -3785,6 +3859,7 @@ function openPromptLab() {
         status: job.status || 'queued', stage: job.stage || '排队中',
         createdAt: job.createdAt || Date.now(),
         width: o.width, height: o.height, count: o.count || 1,
+        imageIds: Array.isArray(job.imageIds) ? job.imageIds : [],
         ratio: o.ratio || '', workflowName: o.wfName || '',
         waiting: pendings.length,
       });
@@ -3967,6 +4042,13 @@ function openPromptLab() {
     return out;
   }
 
+  // 正在出的那一批：进行中区已经把它露出来了，历史里先不占一行，
+  // 出完再由 settleJob 换成完整的一行（中途刷新页面也不会看到两条半批）
+  function visibleGroups(list) {
+    const active = new Set(pendings.map(x => x.id));
+    return groupImages(list).filter(g => !(g.batch && active.has(g.batch)));
+  }
+
   // 一行：缩略图（一张就是原来那张；多张就是小网格）+ 出图词 + 参数标签 + 时间
   function histRowHtml(g) {
     const n = g.images.length;
@@ -3995,7 +4077,10 @@ function openPromptLab() {
   // 铺历史：append=true 只把新一页接在列表后面，否则整段重画（首屏 / 删除后）
   function paintHistory(rows, append) {
     paintHistCount();
-    if (!histImgs.length) {
+    const groups = visibleGroups(rows);
+    if (!groups.length) {
+      // 这一页都是还在出的批：列表保持原样，等出完再补；「加载更多」的状态得刷新
+      if (append) { syncHistMore(); return; }
       hist.innerHTML = '<div class="note">' + (pendings.length
         ? '上面那几个还在出，出来就会落到这里。'
         : '还没有出图记录。到「出图」页写一条提示词出图，就会留在这里。') + '</div>';
@@ -4004,15 +4089,14 @@ function openPromptLab() {
       syncHistTop();
       return;
     }
-    const groups = groupImages(rows);
     const html = groups.map(histRowHtml).join('');
     const wrap = append ? hist.querySelector('.pl-hist-list') : null;
     if (wrap) {
       wrap.insertAdjacentHTML('beforeend', html);
       histGroups = histGroups.concat(groups);
     } else {
-      histGroups = groupImages(histImgs);
-      hist.innerHTML = `<div class="pl-hist-list">${histGroups.map(histRowHtml).join('')}</div>`;
+      histGroups = groups;
+      hist.innerHTML = `<div class="pl-hist-list">${groups.map(histRowHtml).join('')}</div>`;
     }
     bindHistRows(wrap || hist);
     syncHistMore();
@@ -4327,11 +4411,16 @@ function openPromptLab() {
   // 这样切出去再切回来，「出图中」那几条不会凭空消失
   studioResume = () => {
     studioActive = true;
-    Promise.resolve(loadHistory(true))
-      // 宽屏时右栏比 tab 页高得多，一页铺不满就先补几页，别留着半屏空白
-      .then(() => { if (m.classList.contains('wide')) fillHistPane(); })
+    // 先问一次进行中的任务再拉历史：历史里要把「正在出的那一批」过滤掉，
+    // 不然同一批会在任务行和历史里各出现一次
+    pollPending()
+      .then(() => {
+        if (pendings.length) startPendTimer();
+        return loadHistory(true)
+          // 宽屏时右栏比 tab 页高得多，一页铺不满就先补几页，别留着半屏空白
+          .then(() => { if (m.classList.contains('wide')) fillHistPane(); });
+      })
       .catch(() => { /* 取不到就留上一批，下次进来再试 */ });
-    pollPending().then(() => { if (pendings.length) startPendTimer(); });
     promptBox.focus();   // 进来就能直接写提示词
   };
   studioPause = () => { studioActive = false; stopPendTimer(); };

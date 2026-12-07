@@ -1121,6 +1121,13 @@ mark.hl.on::before { color: #fff; }
   background: var(--panel); cursor: default;
 }
 .pl-pend-thumb .pl-ring { width: 18px; height: 18px; border-width: 2px; }
+/* 进行中行的已出缩略图：出一张铺一张，没出的那张留一个虚位转圈 */
+.pl-pend-shots .pl-hist-thumb { cursor: zoom-in; }
+.pl-pend-slot {
+  display: flex; align-items: center; justify-content: center;
+  border: 1px dashed var(--line-2); background: var(--panel-2); cursor: default;
+}
+.pl-pend-slot .pl-ring { width: 18px; height: 18px; border-width: 2px; }
 .pl-pend-thumb.fail {
   background: #fdf3f2; color: var(--danger);
   font-weight: 700; font-size: 15px; font-family: var(--mono);

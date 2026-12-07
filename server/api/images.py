@@ -242,6 +242,9 @@ def custom_pending():
             'ratio': o.get('ratio') or '',
             'workflowName': o.get('wfName') or '',
             'count': o.get('count') or 1,
+            # 已经出好的那几张：worker 每张都会写回 job.image_ids，
+            # 前端按它把缩略图一张一张铺出来，不用等整批结束
+            'imageIds': j.get('imageIds') or [],
             'waiting': ahead,
         })
         ahead += 1
