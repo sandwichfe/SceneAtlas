@@ -3073,6 +3073,7 @@ const CUSTOM_PAGE = 20;   // 出图历史一页多少条：后端分页给，滚
 let studioReady = false;
 let studioResume = null;   // 进入视图：刷新历史 + 接回进行中任务
 let studioPause = null;    // 离开视图：停掉 1s 的轮询
+let plWfSync = null;       // 设置里存 / 删模板后回调一次，让出图台的工作流下拉跟着变
 
 function openPromptLab() {
   if (studioReady) return;
@@ -3171,15 +3172,30 @@ function openPromptLab() {
   const wIn = m.querySelector('#plW');
   const hIn = m.querySelector('#plH');
   const wfSel = m.querySelector('#plWf');
-  const wfLib = (APP.settings.image && APP.settings.image.workflows) || {};
+  // 模板库现取：设置里存 / 删模板时会把 image.workflows 整份换掉，
+  // 抱住旧引用就永远是打开出图台那一刻的快照（新模板不出现、删掉的还留在下拉里）
+  const wfLibNow = () => (APP.settings.image && APP.settings.image.workflows) || {};
   // 模板库条目：新格式 {workflow, defaults}，早期只存了一段 JSON 字符串
   const wfEntry = name => {
-    const e = wfLib[name];
+    const e = wfLibNow()[name];
     return typeof e === 'string' ? { workflow: e, defaults: {} } : (e || {});
   };
-  wfSel.innerHTML = '<option value="">跟随设置</option>' +
-    Object.keys(wfLib).map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
-  if (plOpts.wf && wfLib[plOpts.wf]) wfSel.value = plOpts.wf;
+  // 下拉选项跟着模板库走：点开下拉 / 键盘切进来时比对一次名称表，变了才重建，
+  // 没变就不动 DOM（正展开的原生下拉被重写会被关掉）
+  let wfSig = null;
+  function syncWfOptions() {
+    const names = Object.keys(wfLibNow());
+    const sig = names.join('\u0001');
+    if (sig === wfSig) return false;
+    wfSig = sig;
+    const keep = wfSel.value || plOpts.wf || '';
+    wfSel.innerHTML = '<option value="">跟随设置</option>' +
+      names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    // 选中的那份被删了：退回「跟随设置」，别停在一个已经不存在的项上
+    wfSel.value = names.indexOf(keep) >= 0 ? keep : '';
+    return true;
+  }
+  syncWfOptions();
   wIn.value = clampSize(plOpts.width, APP.settings.image.width || 1024);
   hIn.value = clampSize(plOpts.height, APP.settings.image.height || 576);
   const sizePicker = bindSizePicker({
@@ -3207,7 +3223,7 @@ function openPromptLab() {
       sampler: d.sampler || p.sampler || '',
       scheduler: d.scheduler || p.scheduler || '',
       ratio: p.ratio || '',
-      wfName: wfLib[p.workflowName] ? p.workflowName : '',
+      wfName: wfLibNow()[p.workflowName] ? p.workflowName : '',
     };
   }
   // 出图数量：一次提交连着出几张，同一份提示词、逐张换种子；和尺寸一样记在浏览器里
@@ -3221,9 +3237,13 @@ function openPromptLab() {
     b.onclick = () => { plCount = +b.dataset.count; markCount(); rememberOpts(); };
   });
   function rememberOpts() {
+    plOpts.width = +wIn.value || 0;
+    plOpts.height = +hIn.value || 0;
+    plOpts.wf = wfSel.value;
+    plOpts.count = plCount;
     try {
       localStorage.setItem(PL_KEY, JSON.stringify({
-        width: +wIn.value || 0, height: +hIn.value || 0, wf: wfSel.value, count: plCount,
+        width: plOpts.width, height: plOpts.height, wf: plOpts.wf, count: plOpts.count,
       }));
     } catch (e) { /* 隐私模式下写不进去，忽略 */ }
   }
@@ -3269,6 +3289,13 @@ function openPromptLab() {
   ['#plTier', '#plRatio', '#plCount'].forEach(sel =>
     m.querySelector(sel).addEventListener('click', paintSummary));
   paintSummary();
+
+  // 设置里刚增删的模板：点开下拉时刷一次，键盘 Tab 进来也刷；
+  // 设置保存后还会通过 plWfSync 直接回刷，出图台开着也能立刻看到变化
+  const refreshWf = () => { if (syncWfOptions()) paintSummary(); };
+  wfSel.addEventListener('pointerdown', refreshWf);
+  wfSel.addEventListener('focus', refreshWf);
+  plWfSync = refreshWf;
 
   // 提示词历史：↑ 调出上一条，再按继续往前翻，↓ 往回收；只存最近 20 条
   const PH_KEY = 'sa.promptHist';
@@ -4259,7 +4286,7 @@ function openPromptLab() {
     if (p.height) hIn.value = clampSize(p.height, 576);
     sizePicker.mark();
     // 没有模板名就沿用当前选中的，不要因为点一下就跳回默认模板
-    if (p.workflowName && wfLib[p.workflowName]) wfSel.value = p.workflowName;
+    if (p.workflowName && wfLibNow()[p.workflowName]) wfSel.value = p.workflowName;
     plCount = 1;
     markCount();
     rememberOpts();
@@ -4738,6 +4765,7 @@ function openSettings() {
       s.image.openai.apiKey = m.querySelector('#setImgKey').value.trim();
       s.image.openai.size = m.querySelector('#setImgSize').value.trim();
       await saveSettings();
+      if (plWfSync) plWfSync();   // 模板库整份覆盖后同步出图台的「工作流模板」下拉
       const provState = measureProviders();   // 关弹窗前读输入框，关掉后就读不到了
       closeModal();
       render();
@@ -5070,6 +5098,7 @@ function openSettings() {
     paintWfLib(pick);
     try {
       await saveSettings();
+      if (plWfSync) plWfSync();   // 出图台的下拉跟着变，不用重开
     } catch (e) {
       toast('模板库没存进设置：' + e.message, 'err');
     }
@@ -5286,16 +5315,30 @@ function openSettings() {
       note.classList.remove('hidden');
     };
   };
-  btnLibDel.onclick = async () => {
+  // 删除模板：走站内确认框（原生 confirm 会被浏览器拦、样式也断档），
+  // 点下去先留一份备份，删完的提示条上给「撤销」，6 秒内反悔能原样放回去
+  btnLibDel.onclick = () => {
     const name = wfLibSel.value;
-    if (!name) { toast('先选一份模板', 'err'); return; }
+    if (!name || !wfLib[name]) { toast('先选一份模板', 'err'); return; }
     const cur = (wfOf(wfLib[name]).workflow || '').trim();
     const inUse = cur && cur === (wfArea.value || '').trim();
-    if (!confirm(`删除模板「${name}」？只删库里的这份`
-      + (inUse ? '；它现在正是「当前生效的模板」，出图不受影响，只是库里没有了' : ''))) return;
-    delete wfLib[name];
-    await saveWfLib();   // paintWfLib 会选下一份，并重新写提示
-    toast(`已删除模板：${name}`, 'ok');
+    confirmModal('删除模板',
+      `删除模板「${name}」？只删库里的这份。`
+      + (inUse ? '它现在正是「当前生效的模板」：出图照旧，只是库里不再有这条记录。' : ''),
+      '删除', async () => {
+        const backup = wfLib[name];
+        delete wfLib[name];
+        await saveWfLib();   // paintWfLib 会选下一份，并重新写提示
+        toast(`已删除模板：${name}`, 'ok', {
+          text: '撤销',
+          fn: async () => {
+            if (!backup || wfLib[name]) return;   // 已经又加回来了就别盖掉
+            wfLib[name] = backup;
+            await saveWfLib(name);
+            toast(`已恢复模板：${name}`, 'ok');
+          },
+        });
+      }, true);
   };
 }
 
