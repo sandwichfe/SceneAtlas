@@ -3774,6 +3774,9 @@ function openPromptLab() {
       stage: it.stage || (it.status === 'queued' ? '排队中' : '出图中'),
       createdAt: it.createdAt || Date.now(),
       width: it.width, height: it.height, count: it.count || 1,
+      // 比例 / 模板名：以前漏在这里，第一轮轮询一回来行上就丢了模板名，
+      // 退化成「设置里的模板」——明明选的是具名模板，看着却像在跟随设置
+      ratio: it.ratio || '', workflowName: it.workflowName || '',
       // 已经出好的那几张：每轮轮询都可能变多，进行中行据此一张一张补缩略图
       imageIds: Array.isArray(it.imageIds) ? it.imageIds : [],
       waiting: it.waiting || 0,

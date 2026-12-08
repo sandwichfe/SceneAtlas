@@ -226,6 +226,7 @@ def custom_pending():
 
     只回画一行需要的字段——opts.workflow 是整份模板 JSON（几十 KB），
     一秒一次轮询不能带出去。还没轮到的排队任务顺带给「前面还有几个」。
+    宽高 / 模板名 / 比例都按 opts 原样回：出图台提交时这几项一定带着。
     """
     jobs = db.list_active_jobs(kind='custom')
     items = []
