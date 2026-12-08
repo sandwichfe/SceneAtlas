@@ -54,6 +54,12 @@ SIZE_NODE_TYPES = {'EmptyLatentImage', 'EmptySD3LatentImage'}
 SAMPLER_TYPES = {'KSampler', 'KSamplerAdvanced', 'KSamplerSelect', 'SamplerCustom',
                  'SamplerCustomAdvanced'}
 
+# 接口开放的占位符。想多开一个（比如想能换底模），把名字加进来即可，
+# 下面各个绑定分支已经按名字 gate 好了。
+PLACEHOLDERS = ('prompt', 'width', 'height', 'steps', 'cfg', 'seed')
+# 文本类节点里可能存放字面量的字段名
+TEXT_FIELDS = ('prompt', 'text', 'string', 'value')
+
 
 class ConvertError(Exception):
     pass
@@ -253,6 +259,69 @@ class _Converter:
             prompt[str(node['id'])] = ent
         return prompt
 
+    # ---------- 文本链 ----------
+    def _text_leaves(self, prompt, node, depth=0):
+        """沿 text / string_* 等输入往下找，返回所有「存字面量文本」的 (节点id, 字段, 文本)。"""
+        out = []
+        if depth > 8:
+            return out
+        for _k, v in (node.get('inputs') or {}).items():
+            if not (isinstance(v, list) and len(v) == 2):
+                continue
+            child = prompt.get(str(v[0]))
+            if not child:
+                continue
+            ins = child.get('inputs') or {}
+            hit = next((f for f in TEXT_FIELDS if isinstance(ins.get(f), str)), None)
+            if hit:
+                out.append((str(v[0]), hit, ins[hit]))
+            else:
+                out.extend(self._text_leaves(prompt, child, depth + 1))
+        return out
+
+    def _marked_text_nodes(self, prompt):
+        """按节点标题里的 {{xxx}} 标记，返回 {占位符名: [(节点id, 字段), ...]}。
+
+        工作流里把标题写成 "画面描述 · {{prompt}}"，就是显式告诉转换器
+        「这个节点是提示词注入口」——比猜长度可靠，也不影响在 ComfyUI 里直接跑。
+        """
+        out = {}
+        for nid, ent in prompt.items():
+            title = (ent.get('_meta') or {}).get('title') or ''
+            for ph in re.findall(r'\{\{\s*(\w+)\s*\}\}', title):
+                ins = ent.get('inputs') or {}
+                field = next((f for f in TEXT_FIELDS if f in ins), None)
+                if field:
+                    out.setdefault(ph, []).append((nid, field))
+        return out
+
+    def _inject_text(self, prompt, cid, ph):
+        """把占位符写进 text 链路；返回真正写入的节点 id，没写返回 None。
+
+        - text 是字面量：直接替换
+        - text 是连线：链上只有一个文本叶子就注入叶子（拼接链得以保留）
+        - 链上有多个叶子又没标记：退回覆盖编码节点，并警告（提示词能进，但拼接链被旁路）
+        """
+        ent = prompt[cid]
+        cur = ent['inputs'].get('text')
+        if isinstance(cur, str) and '{{' in cur:
+            return None                      # 模板作者自己写了占位符，尊重
+        if not isinstance(cur, list):
+            ent['inputs']['text'] = ph
+            return cid
+        leaves = [l for l in self._text_leaves(prompt, ent) if '{{' not in (l[2] or '')]
+        if len(leaves) == 1:
+            nid, field, _txt = leaves[0]
+            prompt[nid]['inputs'][field] = ph
+            return nid
+        if len(leaves) > 1:
+            self.warnings.append(
+                '提示词链上挂着 %d 个文本节点（%s），%s 只能落在编码节点 #%s 上，'
+                '上游拼接链会被旁路；想保留就在真正的源头节点标题里写上 %s'
+                % (len(leaves), '、'.join('#' + x[0] for x in leaves), ph, cid, ph))
+        ent['inputs']['text'] = ph
+        return cid
+
     # ---------- 占位符 ----------
     def _trace(self, src, kind, max_hops=10):
         """从 [id, slot] 出发，沿 kind 类型的输入往上游走，返回途经的节点。"""
@@ -277,6 +346,34 @@ class _Converter:
                 break
             cur = nxt
         return chain
+
+    def _seed_owner(self, prompt, src, max_hops=4):
+        """种子是连线来的（SeedNode / 种子拼接节点）时，找到真正存种子的那个节点。
+
+        返回 (node_id, field)：直接把 {{seed}} 写到源头节点上，
+        而不是把采样器的 seed 输入改成字符串 —— 那样会把这根线剪掉、留下孤儿节点。
+        """
+        cur = src
+        seen = set()
+        while isinstance(cur, list) and len(cur) == 2 and len(seen) < max_hops:
+            nid = str(cur[0])
+            if nid in seen:
+                break
+            seen.add(nid)
+            ent = prompt.get(nid)
+            if not ent:
+                break
+            ins = ent.get('inputs') or {}
+            for key in ('seed', 'noise_seed'):
+                if key in ins:
+                    return (nid, key)
+            nxt = None
+            for v in ins.values():
+                if isinstance(v, list) and len(v) == 2:
+                    nxt = v
+                    break
+            cur = nxt
+        return None
 
     def _linked_size(self, node, prompt):
         """宽高被 ResolutionSelector 这类节点算出来时，把真实像素算出来。"""
@@ -317,11 +414,7 @@ class _Converter:
 
     @staticmethod
     def _rewire(prompt, start, target_id, new_id, slot=0):
-        """从采样器的某个输入出发，把链路上第一个直接引用 target_id 的输入改指 new_id。
-
-        例：negative=[209,0]，209 的 conditioning=[215,0] → 把 209 的 conditioning 改到副本上。
-        已经改过的链路再走一次会找不到引用，直接返回 False，不算错。
-        """
+        """从采样器的某个输入出发，把链路上第一个直接引用 target_id 的输入改指 new_id。"""
         cur = start
         seen = set()
         while isinstance(cur, list) and len(cur) == 2:
@@ -345,11 +438,12 @@ class _Converter:
         return False
 
     def bind_placeholders(self, prompt):
-        """把模型 / 采样参数 / 种子 / 正负提示词 / 分辨率换成模板占位符。
+        """把工作流里的值换成模板占位符。
 
-        返回 (bound, defaults)。defaults 是这些占位符在工作流里的原值，
-        前端据此把设置表单填成和工作流一致 —— 不然表单里还是旧值，
-        看起来就像"工作流没生效"。
+        默认只开 PLACEHOLDERS 里那 5 个：提示词 / 宽 / 高 / 步数 / CFG。
+        其余（底模、采样器、种子、负向词、LoRA 权重、补充词……）一律按工作流里的
+        实际值原样写死 —— 也就是「转换时画图用什么值，接口里就是什么值」，
+        不会再出现模板里改了一句词、出图毫无反应。
         """
         bound = []
         defaults = {}
@@ -357,13 +451,6 @@ class _Converter:
                   if self._mode(n) == 0 and str(nid) in prompt]
 
         samplers = [(nid, n) for nid, n in active if n.get('type') in SAMPLER_TYPES]
-        for nid, node in samplers:
-            ent = prompt[str(nid)]
-            for key in ('seed', 'noise_seed'):
-                if key in ent['inputs']:
-                    ent['inputs'][key] = '{{seed}}'
-                    bound.append('种子')
-                    break
 
         # 主干采样器：潜变量直接来自 EmptyLatent* 的那个，找不到就退化成第一个
         def latent_of(nid):
@@ -378,36 +465,125 @@ class _Converter:
             if any(c.get('type') in SIZE_NODE_TYPES for c in self._trace(src, 'LATENT')):
                 base_id = nid
                 break
-        order = [s for s in samplers if s[0] == base_id] + [s for s in samplers if s[0] != base_id]
+        if base_id is None and samplers:
+            base_id = samplers[0][0]
+        order = ([s for s in samplers if s[0] == base_id]
+                 + [s for s in samplers if s[0] != base_id])
 
-        # 模型：只绑主干那条链上的 loader，别碰放大链上的 SeedVR2
-        for nid, _node in order:
-            src = prompt[str(nid)]['inputs'].get('model')
-            if not isinstance(src, list):
+        # --- 1) 标题标记优先：写了 {{prompt}} 的节点就是注入口，不问、不猜 ---
+        marked = self._marked_text_nodes(prompt) if 'prompt' in PLACEHOLDERS else {}
+        for ph, targets in marked.items():
+            if ph not in PLACEHOLDERS:
                 continue
-            loader = None
-            for cand in self._trace(src, 'MODEL'):
-                if cand.get('type') in CHECKPOINT_TYPES:
-                    loader = cand
+            for nid, field in targets:
+                prompt[nid]['inputs'][field] = '{{%s}}' % ph
+            bound.append('正向提示词' if ph == 'prompt' else ph)
+
+        # --- 2) 种子 / 底模（默认不开放） ---
+        if 'seed' in PLACEHOLDERS:
+            touched = set()
+            for nid, _node in samplers:
+                ent = prompt[str(nid)]
+                for key in ('seed', 'noise_seed'):
+                    if key not in ent['inputs']:
+                        continue
+                    val = ent['inputs'][key]
+                    if isinstance(val, list):
+                        owner = self._seed_owner(prompt, val)
+                        if owner:
+                            oid, ofield = owner
+                            _old = prompt[oid]['inputs'][ofield]
+                            if isinstance(_old, (int, float)):
+                                defaults['seed'] = int(_old)
+                            prompt[oid]['inputs'][ofield] = '{{seed}}'
+                            if oid not in touched:
+                                touched.add(oid)
+                                bound.append('种子')
+                        # 找不到源头就保持原样（宁可固定，也不剪断连线）
+                    else:
+                        if isinstance(val, (int, float)):
+                            defaults['seed'] = int(val)
+                        ent['inputs'][key] = '{{seed}}'
+                        bound.append('种子')
                     break
-            if loader is None:
-                continue
-            ent = prompt.get(str(loader['id']))
-            if not ent:
-                continue
-            key = 'ckpt_name' if 'ckpt_name' in ent['inputs'] else 'unet_name'
-            if key not in ent['inputs']:
-                break
-            defaults['ckpt'] = ent['inputs'][key]
-            ent['inputs'][key] = '{{ckpt}}'
-            bound.append('checkpoint' if key == 'ckpt_name' else 'UNET')
-            break
 
-        # 采样参数：只绑主干，细化 / 放大那几段保持工作流原值
+        if 'ckpt' in PLACEHOLDERS:
+            for nid, _node in order:
+                src = prompt[str(nid)]['inputs'].get('model')
+                if not isinstance(src, list):
+                    continue
+                loader = None
+                for cand in self._trace(src, 'MODEL'):
+                    if cand.get('type') in CHECKPOINT_TYPES:
+                        loader = cand
+                        break
+                if loader is None:
+                    continue
+                ent = prompt.get(str(loader['id']))
+                if not ent:
+                    continue
+                key = 'ckpt_name' if 'ckpt_name' in ent['inputs'] else 'unet_name'
+                if key not in ent['inputs']:
+                    break
+                defaults['ckpt'] = ent['inputs'][key]
+                ent['inputs'][key] = '{{ckpt}}'
+                bound.append('checkpoint' if key == 'ckpt_name' else 'UNET')
+                break
+
+        # --- 3) 提示词：标记优先，没标记才自动识别 ---
+        prompt_target = None
+        if 'prompt' in PLACEHOLDERS and 'prompt' not in marked:
+            for nid, _node in order:
+                src = prompt[str(nid)]['inputs'].get('positive')
+                if not isinstance(src, list):
+                    continue
+                for cand in self._trace(src, 'CONDITIONING'):
+                    cid = str(cand['id'])
+                    ent = prompt.get(cid)
+                    if not ent or 'text' not in ent['inputs']:
+                        continue
+                    if not ent['class_type'].startswith('CLIPTextEncode'):
+                        continue
+                    prompt_target = self._inject_text(prompt, cid, '{{prompt}}')
+                    if prompt_target is not None:
+                        bound.append('正向提示词')
+                    break
+                break
+
+        # --- 4) 负向（默认不开放；开了会把和正向共用文本框的节点复制一份） ---
+        if 'negative' in PLACEHOLDERS:
+            for nid, _node in order:
+                src = prompt[str(nid)]['inputs'].get('negative')
+                if not isinstance(src, list):
+                    continue
+                for cand in self._trace(src, 'CONDITIONING'):
+                    cid = str(cand['id'])
+                    ent = prompt.get(cid)
+                    if not ent or 'text' not in ent['inputs']:
+                        continue
+                    if not ent['class_type'].startswith('CLIPTextEncode'):
+                        continue
+                    if isinstance(ent['inputs']['text'], list) or cid == prompt_target:
+                        new_id = self._new_node_id(prompt)
+                        copy = json.loads(json.dumps(ent))
+                        copy['inputs']['text'] = '{{negative}}'
+                        prompt[new_id] = copy
+                        self._rewire(prompt, src, cid, new_id)
+                        self.warnings.append(
+                            '正向和负向原本共用文本框 #%s，已复制一份 #%s 单独放负向提示词'
+                            % (cid, new_id))
+                    else:
+                        ent['inputs']['text'] = '{{negative}}'
+                    bound.append('负向提示词')
+                    break
+
+        # --- 5) 采样参数：只绑主干，细化 / 放大那几段保持工作流原值 ---
         if base_id is not None:
             ent = prompt[str(base_id)]
             for src_key, ph in (('steps', 'steps'), ('cfg', 'cfg'),
                                 ('sampler_name', 'sampler'), ('scheduler', 'scheduler')):
+                if ph not in PLACEHOLDERS:
+                    continue
                 val = ent['inputs'].get(src_key)
                 if val is None or isinstance(val, list):
                     continue
@@ -416,78 +592,36 @@ class _Converter:
             if any(k in defaults for k in ('steps', 'cfg', 'sampler', 'scheduler')):
                 bound.append('采样参数')
 
-        # 正负提示词：每个启用的采样器都往上找 CLIPTextEncode
-        #
-        # 正负两条链可能指到同一个文本框（负向只是外面套了个 ConditioningZeroOut），
-        # 那种工作流里一个节点只能存一段词：先到先得，后到的那一侧复制一个同名节点，
-        # 再把这一侧的连线改到副本上 —— 否则后绑的一方会把前一方的占位符直接覆盖掉，
-        # 结果正负两句变成同一句，出图看着「提示词没生效」。
-        claimed = {}   # 文本节点 id -> 已经绑上去的占位符
-        splits = {}    # (原文本节点 id, 占位符) -> 复制出来的节点 id
-        for nid, _node in order:
-            for key, ph in (('positive', '{{prompt}}'), ('negative', '{{negative}}')):
-                src = prompt[str(nid)]['inputs'].get(key)
-                if not isinstance(src, list):
-                    continue
-                for cand in self._trace(src, 'CONDITIONING'):
-                    cid = str(cand['id'])
-                    ent = prompt.get(cid)
-                    if not ent:
-                        continue
-                    if 'text' not in ent['inputs'] or not ent['class_type'].startswith('CLIPTextEncode'):
-                        continue
-                    got = claimed.get(cid)
-                    if got == ph:
-                        break                      # 同一个采样器链上重复走一次，跳过
-                    if got is None:
-                        ent['inputs']['text'] = ph
-                        claimed[cid] = ph
-                    else:
-                        new_id = splits.get((cid, ph))
-                        if new_id is None:
-                            new_id = self._new_node_id(prompt)
-                            copy = json.loads(json.dumps(ent))
-                            copy['inputs']['text'] = ph
-                            prompt[new_id] = copy
-                            splits[(cid, ph)] = new_id
-                            self.warnings.append(
-                                '正向和负向原本共用文本框 #%s，已复制一份 #%s 单独放%s'
-                                % (cid, new_id, '负向提示词' if key == 'negative' else '正向提示词'))
-                        self._rewire(prompt, src, cid, new_id)
-                        claimed[new_id] = ph
-                    bound.append('正向提示词' if key == 'positive' else '负向提示词')
-                    break
-
+        # --- 6) 尺寸：ResolutionSelector 算出来的真实像素，顺手填进表单默认值 ---
         for nid, node in active:
             if node.get('type') not in SIZE_NODE_TYPES:
                 continue
             ent = prompt[str(nid)]
-            widgets = _node_widgets(node, self.info.get(node.get('type')))
             linked = {self._input_name(i) for i in (node.get('inputs') or [])
                       if i.get('link') is not None}
             size = self._linked_size(node, prompt) if linked & {'width', 'height'} else None
             if size:
                 # 工作流用 ResolutionSelector 算尺寸，把算出来的值带进设置
                 defaults['width'], defaults['height'] = size
-                ent['inputs']['width'] = '{{width}}'
-                ent['inputs']['height'] = '{{height}}'
                 self.warnings.append('宽高原先由 ResolutionSelector 计算，已按 %d×%d 填进设置' % size)
-            elif linked & {'width', 'height'}:
-                # 换算不出来就别乱覆盖，保留工作流自己的尺寸
-                self.warnings.append('宽高由工作流里的节点控制（换算不出来），'
-                                     '设置里的宽/高对这个模板无效')
-                break
             else:
+                widgets = _node_widgets(node, self.info.get(node.get('type')))
+                linked_w = linked & {'width', 'height'}
+                if linked_w:
+                    # 换算不出来就别乱覆盖，保留工作流自己的尺寸
+                    self.warnings.append('宽高由工作流里的节点控制（换算不出来），'
+                                         '设置里的宽/高对这个模板无效')
+                    break
                 if widgets.get('width') is not None:
                     defaults['width'] = widgets['width']
                 if widgets.get('height') is not None:
                     defaults['height'] = widgets['height']
+            if 'width' in PLACEHOLDERS and 'height' in PLACEHOLDERS:
                 ent['inputs']['width'] = '{{width}}'
                 ent['inputs']['height'] = '{{height}}'
-            bound.append('分辨率')
+                bound.append('分辨率')
             break
 
-        # 保存节点的检查统一放到 convert() 末尾按最终 prompt 判一次，这里不再重复
         return bound, defaults
 
 
