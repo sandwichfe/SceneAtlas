@@ -184,10 +184,11 @@ function openPreview(shots, startIdx) {
   }
   img.addEventListener('load', placeSteps);
 
-  const MIN = 1, MAX = 8;
+  const MIN = 0.1, MAX = 8;   // 100% 是「铺满可视区」的原始尺寸，往下还能缩到 10%
   let scale = 1, tx = 0, ty = 0;
 
-  // 把位移收进有效范围，避免放大后图片被拖出可视区
+  // 把位移收进有效范围，避免放大后图片被拖出可视区；
+  // 缩到 1 倍以下时图片比舞台小，maxX/maxY 归零，等于自动居中
   function clamp() {
     const maxX = Math.max(0, (img.clientWidth * scale - stage.clientWidth) / 2);
     const maxY = Math.max(0, (img.clientHeight * scale - stage.clientHeight) / 2);
@@ -203,13 +204,10 @@ function openPreview(shots, startIdx) {
   function zoomTo(next, px = 0, py = 0) {
     next = Math.min(MAX, Math.max(MIN, next));
     if (Math.abs(next - scale) < 1e-4) return;
-    if (next <= MIN) { scale = 1; tx = 0; ty = 0; }   // 回到 1 倍时直接归位
-    else {
-      tx = px - (px - tx) * next / scale;
-      ty = py - (py - ty) * next / scale;
-      scale = next;
-      clamp();
-    }
+    tx = px - (px - tx) * next / scale;
+    ty = py - (py - ty) * next / scale;
+    scale = next;
+    clamp();
     apply();
   }
   function anchorAt(e) {
@@ -305,9 +303,9 @@ function openPreview(shots, startIdx) {
   stage.addEventListener('pointerup', endPointer);
   stage.addEventListener('pointercancel', endPointer);
 
-  // 双击：未放大就放大 2 倍，已放大则复位
+  // 双击：已放大则复位到 100%，缩小时先回到 100%，原尺寸时放大 2 倍
   stage.addEventListener('dblclick', e => {
-    if (scale > 1) { zoomTo(1); return; }
+    if (scale !== 1) { zoomTo(1); return; }
     const [px, py] = anchorAt(e);
     zoomTo(2, px, py);
   });
