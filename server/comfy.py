@@ -495,6 +495,43 @@ async def fetch_image(url, im, headers=None):
     return r.content
 
 
+def _px_and_size(data):
+    """从图片字节里读出 (像素面积, 'WxH')；解不出来就退回用字节数当权重。"""
+    try:
+        from io import BytesIO
+        from PIL import Image
+        with Image.open(BytesIO(data)) as im:
+            return im.width * im.height, '%dx%d' % (im.width, im.height)
+    except Exception:
+        return len(data), '?'
+
+
+async def pick_final(url, imgs, headers=None, note=None):
+    """一个工作流里往往有好几个 SaveImage：草稿 / 中间图 / 成品。
+
+    /history 的 outputs 按「图跑出来的先后顺序」排：草稿节点最先跑完，
+    成品在放大链最末端、永远最后出图 —— 所以直接取最后一张就是成品。
+    （取第一张会拿到草稿：分辨率 = 用户填的宽高、体积最小。）
+    最后一张万一取不回来，往前退一张，不至于整单失败。
+    """
+    cands = [im for im in imgs if im.get('type') != 'temp']
+    if not cands:
+        raise ComfyError('ComfyUI 没有产出可用的图片')
+    last_err = None
+    for im in reversed(cands):
+        try:
+            data = await fetch_image(url, im, headers)
+        except Exception as e:
+            last_err = e
+            continue
+        _, wh = _px_and_size(data)
+        if note:
+            note('共 %d 张输出，取最后一张 %s（%s，%d KB）'
+                 % (len(cands), im.get('filename'), wh, round(len(data) / 1024)))
+        return im, data, wh
+    raise ComfyError('输出图片都取不回来：%s' % (last_err or '未知错误'))
+
+
 async def interrupt(url, headers=None):
     try:
         await _call('POST', url, '/interrupt', headers, timeout=10)

@@ -261,10 +261,15 @@ async def run_job(job):
                 note('ComfyUI 接收任务，prompt_id=%s（%.2fs），排队等待出图…' % (pid, time.time() - t_q))
                 t_w = time.time()
                 imgs = await comfy.wait_for(img_cfg['comfyUrl'], pid, stage, headers=c_hdr)
-                note('ComfyUI 出图完成（%.1fs）：%s' % (time.time() - t_w, imgs[0].get('filename')))
-                data = await comfy.fetch_image(img_cfg['comfyUrl'], imgs[0], c_hdr)
-                note('取回图片 %d KB' % round(len(data) / 1024))
-                meta = {'backend': 'comfyui', 'promptId': pid, 'filename': imgs[0].get('filename')}
+                # 工作流里常有"草稿 / 中间图 / 成品"多个 SaveImage，按出图顺序排：
+                # 取 imgs[0] 会是先跑完的草稿（这也是一直拿到 1k 图的原因），
+                # pick_final 直接取最后一张（放大链末端的成品）
+                im, data, wh = await comfy.pick_final(
+                    img_cfg['comfyUrl'], imgs, c_hdr, note=note)
+                note('ComfyUI 出图完成（%.1fs）：%s（%s）'
+                     % (time.time() - t_w, im.get('filename'), wh))
+                meta = {'backend': 'comfyui', 'promptId': pid,
+                        'filename': im.get('filename'), 'size': wh}
 
             # 这张的净耗时（毫秒）：从提交到取回图片，不含排队等前面任务的时间。
             # 前端单张直接显示；一批多张时各张相加当总耗时、除以张数当平均
