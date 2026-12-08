@@ -266,8 +266,8 @@ function mount(root) {
     ratioNameEl.textContent = key || '自定义';
     const [a, b] = (key || '1:1').split(':').map(Number);
     const r = (a || 1) / (b || 1);
-    ratioIcoEl.style.width = `${(r >= 1 ? 13 : 13 * r).toFixed(1)}px`;
-    ratioIcoEl.style.height = `${(r >= 1 ? 13 / r : 13).toFixed(1)}px`;
+    ratioIcoEl.style.width = `${(r >= 1 ? 14 : 14 * r).toFixed(1)}px`;
+    ratioIcoEl.style.height = `${(r >= 1 ? 14 / r : 14).toFixed(1)}px`;
     ratioIcoEl.classList.toggle('dashed', !key);
     ratioBtn.title = key ? `画面比例：${key} · 点击换一个` : '自定义尺寸 · 点击换个比例';
   }

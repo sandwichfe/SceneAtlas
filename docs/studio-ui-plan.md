@@ -292,14 +292,19 @@
 - 比例浮层是参数条里唯一靠左的浮层，所以加了 `data-align="start"`：右对齐会离自己的
   按钮隔着整条，箭头也就指不到人了。
 
+**字号跟着按钮走**：参数条原来 11.5 / 11px，比「出图」（13px）小一整档，扫一眼读不清。
+现在摘要 13px、胶囊 12.5px、比例图标 14px，整条 35px 高，「出图」也抬到 35px，一行齐平。
+两栏布局的左栏只有 300–380，按这套字号塞不下四样，所以 `.pl-shell.wide` 里单独收一档
+（12 / 11.5px、摘要下限 62px），「跟随设置」仍能整词显示。
+
 | 文件 | 改动 |
 |---|---|
 | `assets/studio.js` | 比例胶囊 + 比例格子浮层（`paintRatioBtn`）；摘要去掉比例；`placePop` 支持 `data-align="start"` |
-| `assets/app.css` | `.pl-ratio-grid` / `.pl-ratio-btn` / `.pl-ratio-ico` / `.pl-ratio-pop`；删 `.pl-params` / `.pl-ratio` |
+| `assets/app.css` | `.pl-ratio-grid` / `.pl-ratio-btn` / `.pl-ratio-ico` / `.pl-ratio-pop`；删 `.pl-params` / `.pl-ratio`；参数条字号 13 / 12.5px、条高 35px |
 
 | 文件 | 改动 |
 |---|---|
 | `assets/studio.js` | 摘要改纯展示；模板改胶囊菜单（`plWf` 状态，去掉原生 `select`）；`#plMore` 变上弹浮层；新增 `placePop` / `followPop` / `openPop` / `closePop`；参数条移入 `.pl-prompt-foot`，删掉 `.pl-kbd` 提示 |
 | `assets/app.css` | 删 `.pl-summary` / `.pl-more` 那套，新增 `.pl-bar*` / `.pl-pop*` / `.pl-wf-item`；`.pl-prompt-foot` 改成「参数条 + 出图」一行，窄栏 / 手机换行 |
-| `studio.html` | `app.css?v=52` / `studio.js?v=7` |
-| `index.html` | `app.css?v=52` |
+| `studio.html` | `app.css?v=53` / `studio.js?v=8` |
+| `index.html` | `app.css?v=53` |

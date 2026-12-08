@@ -896,8 +896,8 @@ mark.hl.on::before { color: #fff; }
    原来左边是「Ctrl / ⌘ + Enter」提示，那块空白交给参数条更划算。 */
 .pl-prompt-foot { display: flex; align-items: center; gap: 8px; }
 .pl-prompt-foot .pl-bar { flex: 1 1 auto; min-width: 0; }
-/* 按钮和参数条同高，一条线上看着才齐 */
-.pl-prompt-foot .pl-gen { flex: 0 0 auto; min-width: 108px; min-height: 33px; }
+/* 按钮和参数条同高（35px），一条线上看着才齐 */
+.pl-prompt-foot .pl-gen { flex: 0 0 auto; min-width: 112px; min-height: 35px; }
 
 /* 画面比例格子：八种比例做成 4×2 的方块，平时收在胶囊里，点开才出现 */
 .pl-ratio-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
@@ -913,21 +913,23 @@ mark.hl.on::before { color: #fff; }
 /* 参数条：左边一行摘要（纯展示，点了没反应），右边两颗胶囊——
    模板就地切换，「参数」开一层往上弹的浮层。原来那套「整条可点 + 往下展开」
    会把「出图」按钮一路顶下去，而参数并不常改，收进浮层更稳。 */
+/* 字和「出图」按钮一个量级（12.5–13px），整条 35px 高、和按钮齐平；
+   11px 那档字确实太小，扫一眼读不出「多少像素、哪套模板」 */
 .pl-bar {
-  display: flex; align-items: center; gap: 6px;
-  padding: 4px 4px 4px 11px; border: 1px solid var(--line); border-radius: 9px;
-  background: var(--panel-2); color: var(--ink-2); font-size: 11.5px;
+  display: flex; align-items: center; gap: 7px;
+  padding: 3px 4px 3px 12px; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--panel-2); color: var(--ink-2); font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 /* 摘要让位给模板名，但至少留够「1344 × 768」这一小截，别被压成省略号 */
-.pl-bar-sum { flex: 1 1 auto; min-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-bar-sum { flex: 1 1 auto; min-width: 88px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-bar-btn {
   /* 模板名可能很长：不设百分比上限，中间空着就让它长（真放不下时它先让步，shrink 3） */
   flex: 0 3 auto; max-width: none; min-width: 0;
-  display: inline-flex; align-items: center; gap: 3px;
-  padding: 3px 9px; border-radius: 99px;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 10px; border-radius: 99px;
   border: 1px solid var(--line-2); background: var(--panel); color: var(--ink-2);
-  font-size: 11px; line-height: 15px;
+  font-size: 12.5px; line-height: 17px;
   transition: border-color .13s ease, background .13s ease, color .13s ease;
 }
 .pl-bar-btn:hover { border-color: var(--accent); color: var(--accent); }
@@ -944,11 +946,11 @@ mark.hl.on::before { color: #fff; }
 .pl-wf-btn .pl-wf-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 没选模板 = 跟随设置：虚线 + 灰字，一眼看出「不是具名的某一套」 */
 .pl-wf-btn.is-set { border-style: dashed; color: var(--muted); }
-.pl-bar-caret { font-size: 9px; line-height: 1; opacity: .75; transition: transform .18s ease; }
+.pl-bar-caret { font-size: 10px; line-height: 1; opacity: .75; transition: transform .18s ease; }
 .pl-bar-btn.open .pl-bar-caret { transform: rotate(180deg); }
 .pl-tune-btn { flex: 0 0 auto; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .pl-tune-btn:hover, .pl-tune-btn.open { background: var(--accent); border-color: var(--accent); color: #fff; }
-.pl-tune-ico { font-size: 10.5px; line-height: 1; }
+.pl-tune-ico { font-size: 12px; line-height: 1; }
 .pl-size-note { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.5; }
 
 /* ---------- 浮层：模板菜单 / 参数（position:fixed，不进文档流） ---------- */
@@ -1420,6 +1422,11 @@ mark.hl.on::before { color: #fff; }
 .pl-shell.wide .pl-prompt-foot { flex-wrap: wrap; }
 .pl-shell.wide .pl-prompt-foot .pl-bar { flex: 1 1 100%; }
 .pl-shell.wide .pl-prompt-foot .pl-gen { margin-left: auto; }
+/* 这一栏里参数条的字收一档，否则比例 / 摘要 / 模板 / 参数四样塞不下 */
+.pl-shell.wide .pl-bar { gap: 6px; padding: 3px 3px 3px 10px; font-size: 12px; }
+.pl-shell.wide .pl-bar-btn { font-size: 11.5px; padding: 3px 8px; }
+.pl-shell.wide .pl-bar-sum { min-width: 62px; }
+.pl-shell.wide .pl-bar-caret { font-size: 9px; }
 /* 右栏的图按可用高度放大，别被单栏那套 300px 卡住 */
 .pl-shell.wide .pl-last-img { max-height: min(52vh, 460px); }
 .pl-shell.wide .pl-skel { max-width: min(100%, calc(52vh * var(--pl-ratio, 1.7778))); }
