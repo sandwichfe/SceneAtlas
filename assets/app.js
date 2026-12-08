@@ -3383,11 +3383,38 @@ function openPromptLab() {
   applyWide();
   if (wideMQ.addEventListener) wideMQ.addEventListener('change', applyWide);
 
-  // 下载原图：文件名带上 seed，事后回看参数时好对
-  function downloadImg(im) {
+  /* 下载原图：文件名 = 工作流名_年-月-日_时-分-秒[_序号].png
+     例：SDXL写实_2026-12-08_14-30-25_2.png
+     落到同一个文件夹里不会互相覆盖，一眼看出哪套模板、哪天哪时出的。
+     时间取「下载这一刻」而不是出图时刻：连着下好几批时，文件名不会撞在一起。 */
+  const pad2 = n => String(n).padStart(2, '0');
+  function fileStamp() {
+    const d = new Date();
+    // 年在前 → 按名字排序就是时间顺序；年月日连字符、日与时间之间下划线，
+    // 读起来就是「2026-12-08 14:30:25」（冒号不许进文件名）
+    const date = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    const time = `${pad2(d.getHours())}-${pad2(d.getMinutes())}-${pad2(d.getSeconds())}`;
+    return `${date}_${time}`;
+  }
+  // 模板名可能是「SDXL / 写实」这种带斜杠、空格的名字：Windows 不许出现 \ / : * ? " < > |，
+  // 一律换成下划线，顺手截断，免得个别浏览器把超长文件名截掉后缀
+  function safeFilePart(s) {
+    return String(s || '')
+      .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 60);
+  }
+  // 有模板名就用模板名；没选模板 = 跟随设置，而设置里的那份模板没有名字，叫「默认模板」
+  function wfNameOf(im) {
+    const p = (im && im.meta && im.meta.params) || {};
+    return safeFilePart(p.workflowName) || '默认模板';
+  }
+  // no 从 1 起：只有一批多张时才传，单张保持「模板_年月日_时分秒.png」
+  function downloadImg(im, no, stamp) {
     const a = document.createElement('a');
     a.href = im.url;
-    a.download = '出图_' + (im.seed || im.id) + '.png';
+    a.download = `${wfNameOf(im)}_${stamp || fileStamp()}${no ? '_' + no : ''}.png`;
     a.click();
   }
 
@@ -3979,7 +4006,12 @@ function openPromptLab() {
       b.onclick = () => {
         const act = b.dataset.last;
         if (act === 'copy') copyText(main.prompt);
-        else if (act === 'dl') list.forEach((x, i) => setTimeout(() => downloadImg(x), i * 160));
+        else if (act === 'dl') {
+          // 一批多张共用同一个时间戳，只靠 _1 / _2 区分，文件名才成组
+          const stamp = fileStamp();
+          const multi = list.length > 1;
+          list.forEach((x, i) => setTimeout(() => downloadImg(x, multi ? i + 1 : 0, stamp), i * 160));
+        }
         else if (act === 'again') submitTask(main.prompt, replayOpts(main, opts), genBtn);
         else if (act === 'hist') switchTab('hist');
       };
@@ -4194,8 +4226,11 @@ function openPromptLab() {
     const dl = row.querySelector('[data-dl]');
     if (dl) dl.onclick = e => {
       e.stopPropagation();
-      // 一批多张就逐张下载，隔一点时间，不然浏览器会把连发的那几个吞掉
-      g.images.forEach((im, i) => setTimeout(() => downloadImg(im), i * 160));
+      // 一批多张就逐张下载，隔一点时间，不然浏览器会把连发的那几个吞掉；
+      // 时间戳只取一次，同批的几张靠 _1 / _2 排序
+      const stamp = fileStamp();
+      const multi = g.images.length > 1;
+      g.images.forEach((im, i) => setTimeout(() => downloadImg(im, multi ? i + 1 : 0, stamp), i * 160));
     };
     const del = row.querySelector('[data-del]');
     if (del) del.onclick = e => {
