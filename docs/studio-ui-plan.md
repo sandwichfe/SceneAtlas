@@ -268,6 +268,9 @@
   项间留白（5px）故意大于项内行距（16px），折行时第二行看得出还属于上一条。
 - 模板胶囊去掉 52% 的百分比上限，摘要让位（`min-width: 84px` 保底），
   中间空着就让名字长出去，真放不下时胶囊再先让步。
+- 出图历史 / 出图中的行内标签同理：`.pl-tag.wf` 单独放宽到 `min(100%, 460px)`
+  （普通 `.pl-tag` 仍是 190px，比例 / 尺寸 / 张数用不着更宽），放不下就整行换行，
+  不再把长模板名截成「▶▷MOSS+Krea2-动画-三段式极…」。
 
 **收尾**：点外面、Esc、切 tab、离开页面都收；点外面是晚一拍再收——先让浮层里的
 宽高输入框走完 `blur` / `change`（64 对齐、写回本地都在那一步）。焦点还在浮层里时
@@ -277,5 +280,5 @@
 |---|---|
 | `assets/studio.js` | 摘要改纯展示；模板改胶囊菜单（`plWf` 状态，去掉原生 `select`）；`#plMore` 变上弹浮层；新增 `placePop` / `followPop` / `openPop` / `closePop` |
 | `assets/app.css` | 删 `.pl-summary` / `.pl-more` 那套，新增 `.pl-bar*` / `.pl-pop*` / `.pl-wf-item` |
-| `studio.html` | `app.css?v=49` / `studio.js?v=5` |
-| `index.html` | `app.css?v=49` |
+| `studio.html` | `app.css?v=50` / `studio.js?v=5` |
+| `index.html` | `app.css?v=50` |
