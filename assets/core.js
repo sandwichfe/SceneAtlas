@@ -46,22 +46,49 @@ const el = (tag, cls, html) => {
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const uid = p => p + '_' + Math.random().toString(36).slice(2, 10);
 
-/* toast：action 传 { text, fn } 时多一个可点的按钮（撤销这类操作要用），
-   带按钮的 toast 活得久一点，并且要把 pointer-events 打开才点得到 */
+/* toast：从顶部居中下来，新的压在上面，旧的往下排队。
+   action 传 { text, fn } 时多一个可点的按钮（撤销这类操作要用），
+   带按钮的活得久一点，并且要把 pointer-events 打开才点得到 */
 function toast(msg, kind, action) {
-  const t = el('div', 'toast' + (kind ? ' ' + kind : '') + (action ? ' has-act' : ''), esc(msg));
-  $('#toastRoot').appendChild(t);
+  const root = $('#toastRoot');
+  const t = el('div', 'toast' + (kind ? ' ' + kind : '') + (action ? ' has-act' : ''));
+  // 图标用字符，不引外部图标库；没指定类型时给一个中性的小圆点
+  const ico = kind === 'ok' ? '✓' : kind === 'err' ? '!' : 'i';
+  t.innerHTML = `<i class="toast-ico" aria-hidden="true">${ico}</i><span class="toast-msg">${esc(msg)}</span>`;
+  t.setAttribute('role', kind === 'err' ? 'alert' : 'status');   // 读屏软件也能听得到
+  // 新的插到最上面时，老的那几条会整体下移一格。先量下原来的位置，
+  // 插完再按差值补一段位移，看起来是「被挤下去」，而不是突然跳一下
+  const shift = new Map();
+  Array.from(root.children).forEach(n => shift.set(n, n.getBoundingClientRect().top));
+  root.prepend(t);
+  // 最多留 4 条：连着点几下别把界面占满（这会儿最后一条就是最早的那条）
+  while (root.children.length > 4) root.lastElementChild.remove();
+  Array.from(root.children).forEach(n => {
+    if (!shift.has(n) || !n.animate) return;
+    // 自己还在进场 / 退场的别去动，动画中量出来的位置本来就不准
+    if (n.getAnimations && n.getAnimations().some(a => a.playState === 'running')) return;
+    const dy = shift.get(n) - n.getBoundingClientRect().top;
+    if (!dy) return;
+    n.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }],
+      { duration: 180, easing: 'cubic-bezier(.16,.84,.44,1)' });
+  });
+  let gone = false;
+  function dismiss() {
+    if (gone) return;
+    gone = true;
+    t.style.pointerEvents = 'none';
+    t.classList.add('leaving');
+    setTimeout(() => t.remove(), 200);
+  }
   if (action) {
     const btn = el('button', 'toast-act', esc(action.text || '撤销'));
     btn.onclick = () => {
       if (action.fn) action.fn();
-      t.remove();
+      dismiss();
     };
     t.appendChild(btn);
   }
-  const life = action ? 6000 : 2600;
-  setTimeout(() => { t.style.opacity = '0'; t.style.transition = 'opacity .25s'; }, life);
-  setTimeout(() => t.remove(), life + 350);
+  setTimeout(dismiss, action ? 6000 : 2800);
   return t;   // 需要提前收掉的调用方自己 remove
 }
 
