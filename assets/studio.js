@@ -522,8 +522,15 @@ function mount(root) {
   const pendOpen = new Set();   // 用户展开过的提示词，重画时接回去
   const serverSeen = new Set(); // 后端确认过的任务 id：只有它们「消失」才算结束
 
-  const elapsedText = t => {
-    const s = Math.max(0, Math.round((Date.now() - (+t || Date.now())) / 1000));
+  /* 耗时只算「正在生成」的那段：排队中还没轮到它，显示「已等 3 分钟」只会让人以为卡住了。
+     起点取第一次看见它变成 running 的那一刻，而不是提交时间——排队等的那几分钟不算出图耗时。
+     刚打开页面时就已在跑的任务没有这个起点，从「看到它」开始算，宁可少算也不虚报。 */
+  const runSince = new Map();   // job id -> 第一次看到它出图的时刻（毫秒）
+  const elapsedText = it => {
+    if (!it || it.status === 'queued') return '';
+    const since = runSince.get(it.id);
+    if (!since) return '';
+    const s = Math.max(0, Math.round((Date.now() - since) / 1000));
     return s < 60 ? `已 ${s}s` : `已 ${Math.floor(s / 60)} 分 ${s % 60} 秒`;
   };
   const pendStageText = it => it.status === 'queued'
@@ -566,7 +573,9 @@ function mount(root) {
         </div>`;
     }
     skelBox.querySelector('.pl-skel-stage').textContent = pendStageText(it);
-    skelBox.querySelector('.pl-skel-time').textContent = elapsedText(it.createdAt);
+    const skelTime = skelBox.querySelector('.pl-skel-time');
+    skelTime.textContent = elapsedText(it);
+    skelTime.hidden = !skelTime.textContent;   // 排队中不算耗时，空着也别占一行
     // 一次出多张时把「已出几张」写在这一行：图会一张张落到历史里，这里给个进度
     const hint = skelBox.querySelector('.pl-skel-hint');
     if (hint) {
@@ -656,6 +665,7 @@ function mount(root) {
     const h = +it.height > 0 ? +it.height : 576;
     const queued = it.status === 'queued';
     const n = +it.count > 1 ? +it.count : 1;
+    const time = elapsedText(it);   // 没开跑就没有耗时
     return `
       <div class="pl-hist-row pl-pend" data-pid="${it.id}">
         ${pendShotsHtml(it)}
@@ -669,7 +679,7 @@ function mount(root) {
           <div class="pl-hist-meta">
             <b class="pl-pend-badge${queued ? ' queued' : ''}">${queued ? '排队中' : '出图中'}</b>
             <span class="pl-pend-stage">${esc(pendStageText(it))}</span>
-            <span class="pl-pend-time">${elapsedText(it.createdAt)}</span>
+            <span class="pl-pend-time"${time ? '' : ' hidden'}>${time}</span>
             ${moreBtnHtml}
           </div>
         </div>
@@ -724,7 +734,10 @@ function mount(root) {
       const stage = row.querySelector('.pl-pend-stage');
       if (stage) stage.textContent = pendStageText(it);
       const time = row.querySelector('.pl-pend-time');
-      if (time) time.textContent = elapsedText(it.createdAt);
+      if (time) {
+        time.textContent = elapsedText(it);
+        time.hidden = !time.textContent;   // 排队中不算耗时
+      }
       // 已出的张数变了才重铺缩略图：每轮都重画会让图片闪一下、还可能打断放大
       const shots = row.querySelector('.pl-pend-shots');
       if (shots && shots.querySelectorAll('img[data-iid]').length !== (it.imageIds || []).length) {
@@ -870,6 +883,10 @@ function mount(root) {
       waiting: it.waiting || 0,
     }));
     items.forEach(x => serverSeen.add(x.id));
+    // 计时起点：第一次看到它从 queued 变成 running 就记下，排队那段时间不进出图耗时
+    rows.forEach(x => {
+      if (x.status === 'running' && !runSince.has(x.id)) runSince.set(x.id, Date.now());
+    });
     pendings = fresh.concat(rows);
     if (before !== pendings.map(x => x.id).join(',')) paintPending();
     else { refreshPendRows(); paintQueueBar(); }
@@ -880,6 +897,7 @@ function mount(root) {
   // 一个任务从「进行中」消失之后：取最终状态，成功就把它变成历史里的第一行
   async function settleJob(jobId, opts0) {
     const opts = opts0 || optsOf.get(jobId) || {};
+    runSince.delete(jobId);
     let j;
     try { j = await API.getJob(jobId); } catch (e) { return; }
     optsOf.delete(jobId);
