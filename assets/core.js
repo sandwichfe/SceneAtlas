@@ -629,3 +629,22 @@ function confirmModal(title, text, okText, onOk, danger) {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
   else bind();
 })();
+
+/* ============ 设置：保存 / 语言 ============ */
+/* 设置本体在 settings.js 的弹窗里改，这里只放两页都要用的读写与语言判断 */
+async function saveSettings() {
+  const saved = await API.saveSettings(APP.settings);
+  APP.settings.llm = Object.assign(APP.settings.llm, saved.llm || {});
+  APP.settings.image.openai = Object.assign(APP.settings.image.openai, (saved.image || {}).openai || {});
+  // 出图台开着时让「工作流模板」下拉跟上新存的模板（作品页没有 SaStudio，跳过）
+  if (typeof SaStudio !== 'undefined') SaStudio.refreshSettings();
+}
+
+function isZh() { return APP.lang === 'zh'; }
+
+/* 语言开关现在在「设置 → 提示词 / 风格词」页里，弹窗没开时这里只是空跑 */
+function syncLangSwitch() {
+  $$('#setLang button').forEach(b => b.classList.toggle('on', b.dataset.lang === APP.lang));
+  const tag = $('#finalPromptLang');
+  if (tag) tag.textContent = isZh() ? '中文' : 'EN';
+}

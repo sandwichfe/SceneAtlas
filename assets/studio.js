@@ -1483,6 +1483,9 @@ document.addEventListener('DOMContentLoaded', () => {
   APP.lang = localStorage.getItem('sceneatlas.lang') === 'en' ? 'en' : 'zh';
   const opX = $('#opLog [data-oplog-x]');
   if (opX) opX.onclick = () => OpLog.close();
+  // 设置就在本页弹：和作品页是同一份 settings.json，改完不用跳页
+  const setBtn = $('#btnSettings');
+  if (setBtn) setBtn.onclick = openSettings;
   (async () => {
     try { await loadSettings(); } catch (e) { toast('设置没取到：' + e.message, 'err'); }
     SaStudio.mount($('#studioBody'));
