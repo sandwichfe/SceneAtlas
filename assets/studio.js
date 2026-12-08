@@ -27,7 +27,19 @@ function mount(root) {
     <div class="pl-direct">
       <textarea id="plPrompt" rows="7" spellcheck="false" placeholder="例：cinematic still, a lone woman on a rainy rooftop at night, neon reflections, 35mm"></textarea>
       <div class="pl-prompt-foot">
-        <span class="pl-kbd">Ctrl / ⌘ + Enter</span>
+        <!-- 参数条：左边一行摘要只管展示，右边两颗胶囊各干一件事——
+             模板就地切换（不跳页、不开弹窗），其余参数点「参数」往上弹一层浮层。
+             原来这块是「Ctrl / ⌘ + Enter」的提示，用不上，正好把下面的参数条挪上来 -->
+        <div class="pl-bar">
+          <span id="plSummaryText" class="pl-bar-sum"></span>
+          <button id="plWfBtn" class="pl-bar-btn pl-wf-btn" aria-haspopup="listbox" aria-expanded="false" title="切换工作流模板">
+            <span id="plWfName" class="pl-wf-name">跟随设置</span>
+            <span class="pl-bar-caret" aria-hidden="true">▾</span>
+          </button>
+          <button id="plTune" class="pl-bar-btn pl-tune-btn" aria-expanded="false" aria-controls="plMore" title="调整分辨率 / 数量 / 宽高">
+            <span class="pl-tune-ico" aria-hidden="true">⚙</span><span>参数</span>
+          </button>
+        </div>
         <button id="plGen" class="btn primary pl-gen">出图</button>
       </div>
     </div>
@@ -40,19 +52,6 @@ function mount(root) {
         return `<button class="chip ratio-chip" data-ratio="${k}" title="${k} 构图">
           <i style="width:${iw.toFixed(1)}px;height:${ih.toFixed(1)}px"></i><span>${k}</span></button>`;
       }).join('')}</div>
-
-      <!-- 参数条：左边一行摘要只管展示，右边两颗胶囊各干一件事——
-           模板就地切换（不跳页、不开弹窗），其余参数点「参数」往上弹一层浮层。 -->
-      <div class="pl-bar">
-        <span id="plSummaryText" class="pl-bar-sum"></span>
-        <button id="plWfBtn" class="pl-bar-btn pl-wf-btn" aria-haspopup="listbox" aria-expanded="false" title="切换工作流模板">
-          <span id="plWfName" class="pl-wf-name">跟随设置</span>
-          <span class="pl-bar-caret" aria-hidden="true">▾</span>
-        </button>
-        <button id="plTune" class="pl-bar-btn pl-tune-btn" aria-expanded="false" aria-controls="plMore" title="调整分辨率 / 数量 / 宽高">
-          <span class="pl-tune-ico" aria-hidden="true">⚙</span><span>参数</span>
-        </button>
-      </div>
 
       <!-- 模板菜单：锚在按钮上方弹出，宽度跟着参数条走（data-fit），点哪项就地换哪套 -->
       <div id="plWfMenu" class="pl-pop pl-wf-pop hidden" data-fit="bar" role="listbox" aria-label="工作流模板"></div>

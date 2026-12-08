@@ -892,14 +892,14 @@ mark.hl.on::before { color: #fff; }
 }
 .pl-direct textarea:focus { outline: none; border-color: var(--line-2); background: var(--panel); }
 .pl-direct .btn { flex: 0 0 auto; }
-.pl-prompt-foot { display: flex; align-items: center; gap: 10px; }
-.pl-kbd {
-  margin-right: auto; font-family: var(--mono); font-size: 11px; color: var(--muted);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.pl-prompt-foot .pl-gen { flex: 0 0 auto; min-width: 108px; }
+/* 出图行：左边参数条（摘要 / 模板 / 参数）占满剩下的宽度，右边是主按钮。
+   原来左边是「Ctrl / ⌘ + Enter」提示，那块空白交给参数条更划算。 */
+.pl-prompt-foot { display: flex; align-items: center; gap: 8px; }
+.pl-prompt-foot .pl-bar { flex: 1 1 auto; min-width: 0; }
+/* 按钮和参数条同高，一条线上看着才齐 */
+.pl-prompt-foot .pl-gen { flex: 0 0 auto; min-width: 108px; min-height: 33px; }
 
-/* 参数区：比例常驻（形状比文字更快认出构图），分辨率 / 数量 / 模板收进摘要 */
+/* 参数区：比例常驻（形状比文字更快认出构图），分辨率 / 数量 / 模板在上面那条参数条里 */
 .pl-params { display: flex; flex-direction: column; gap: 8px; }
 .pl-ratio { gap: 6px; }
 .ratio-chip {
@@ -1404,6 +1404,11 @@ mark.hl.on::before { color: #fff; }
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
 }
 .pl-shell.wide .mrow > .mfield { flex: none !important; min-width: 0; }
+/* 左栏只有 300–380：参数条和「出图」挤一行会把模板名压成两三个字，
+   所以让参数条单独占一整行，按钮落到下一行靠右 */
+.pl-shell.wide .pl-prompt-foot { flex-wrap: wrap; }
+.pl-shell.wide .pl-prompt-foot .pl-bar { flex: 1 1 100%; }
+.pl-shell.wide .pl-prompt-foot .pl-gen { margin-left: auto; }
 /* 右栏的图按可用高度放大，别被单栏那套 300px 卡住 */
 .pl-shell.wide .pl-last-img { max-height: min(52vh, 460px); }
 .pl-shell.wide .pl-skel { max-width: min(100%, calc(52vh * var(--pl-ratio, 1.7778))); }
@@ -1496,8 +1501,9 @@ mark.hl.on::before { color: #fff; }
   .studio-title p { display: none; }
   .studio-body { padding-bottom: 10px; }
   .pl-shell { border-radius: 10px; padding: 10px; }
-  /* 手机没有 Ctrl / ⌘：快捷键提示收掉，主按钮占满整行 */
-  .pl-kbd { display: none; }
+  /* 手机上一条行放不下参数条 + 按钮：参数条一行，主按钮占满下一行 */
+  .pl-prompt-foot { flex-wrap: wrap; }
+  .pl-prompt-foot .pl-bar { flex: 1 1 100%; }
   .pl-prompt-foot .pl-gen { flex: 1 1 auto; }
   /* 历史行在手机上放不下四个按钮：复制收进「参数」详情，标签也收紧一点 */
   .pl-hist-acts [data-copy] { display: none; }

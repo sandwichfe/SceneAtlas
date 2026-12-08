@@ -276,9 +276,15 @@
 宽高输入框走完 `blur` / `change`（64 对齐、写回本地都在那一步）。焦点还在浮层里时
 还给触发它的按钮，Tab 不会从一个已经被藏起来的元素继续往下走。
 
+**挪进出图行**：参数条整条搬进了 `.pl-prompt-foot`（原来那里只有「Ctrl / ⌘ + Enter」，
+用不上），左边占满剩下的宽度，右边是「出图」，高度对齐到 33px。
+快捷键盘操作还在（Ctrl / ⌘ + Enter 照旧直接出图），只是不再写出来。
+一栏放不下时（`.pl-shell.wide` 的 300–380 左栏、手机 ≤720）参数条独占一行，
+按钮落到下一行——否则模板名会被压成两三个字。比例胶囊留在下面一行（现在成了最后一排）。
+
 | 文件 | 改动 |
 |---|---|
-| `assets/studio.js` | 摘要改纯展示；模板改胶囊菜单（`plWf` 状态，去掉原生 `select`）；`#plMore` 变上弹浮层；新增 `placePop` / `followPop` / `openPop` / `closePop` |
-| `assets/app.css` | 删 `.pl-summary` / `.pl-more` 那套，新增 `.pl-bar*` / `.pl-pop*` / `.pl-wf-item` |
-| `studio.html` | `app.css?v=50` / `studio.js?v=5` |
-| `index.html` | `app.css?v=50` |
+| `assets/studio.js` | 摘要改纯展示；模板改胶囊菜单（`plWf` 状态，去掉原生 `select`）；`#plMore` 变上弹浮层；新增 `placePop` / `followPop` / `openPop` / `closePop`；参数条移入 `.pl-prompt-foot`，删掉 `.pl-kbd` 提示 |
+| `assets/app.css` | 删 `.pl-summary` / `.pl-more` 那套，新增 `.pl-bar*` / `.pl-pop*` / `.pl-wf-item`；`.pl-prompt-foot` 改成「参数条 + 出图」一行，窄栏 / 手机换行 |
+| `studio.html` | `app.css?v=51` / `studio.js?v=6` |
+| `index.html` | `app.css?v=51` |
