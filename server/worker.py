@@ -221,6 +221,7 @@ async def run_job(job):
                 raise Canceled()
             tag = ('第 %d/%d 张' % (idx + 1, count)) if count > 1 else ''
             seed_used = base_seed + idx      # 同批必须换种子，否则 N 张出来一模一样
+            t_img = time.time()              # 这一张的起点：落库时把净耗时写进 meta
 
             def stage(text, _tag=tag):
                 if jid in CANCELED:
@@ -265,6 +266,9 @@ async def run_job(job):
                 note('取回图片 %d KB' % round(len(data) / 1024))
                 meta = {'backend': 'comfyui', 'promptId': pid, 'filename': imgs[0].get('filename')}
 
+            # 这张的净耗时（毫秒）：从提交到取回图片，不含排队等前面任务的时间。
+            # 前端单张直接显示；一批多张时各张相加当总耗时、除以张数当平均
+            meta = dict(meta, elapsed=int(round((time.time() - t_img) * 1000)))
             if count > 1:
                 # 同一批用 job id 串起来：历史里按批合成一行，点开能看这一批的每张
                 meta = dict(meta, batch=jid, index=idx, count=count)

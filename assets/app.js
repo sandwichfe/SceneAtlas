@@ -243,6 +243,18 @@ function fmtWhen(ts) {
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 }
 
+// 出图耗时：毫秒进，人话出。10 秒内留一位小数（3.2s 和 3.8s 看得出差别），
+// 再长就取整，超过一分钟换成「X 分 Y 秒」——历史里一行放得下，扫一眼也有量级感
+function fmtDur(ms) {
+  const n = +ms;
+  if (!(n > 0)) return '';
+  if (n < 1000) return Math.max(1, Math.round(n)) + 'ms';
+  const s = n / 1000;
+  if (s < 10) return s.toFixed(1) + 's';
+  if (s < 60) return Math.round(s) + 's';
+  return `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒`;
+}
+
 function autoBookTitle() {
   const d = new Date();
   return `未命名作品 · ${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -3941,9 +3953,11 @@ function openPromptLab() {
       : `<img class="pl-last-img" src="${main.url}" alt="最近出图" title="点击看大图">`;
     const lastParams = (main.meta && main.meta.params) || {};
     const lastTags = paramTags(lastParams);
+    // 这一批的总耗时：各张相加；只有一张就是这张自己的耗时
+    const lastMs = list.reduce((a, x) => a + (+((x.meta && x.meta.elapsed) || 0)), 0);
     lastBox.innerHTML = `
       <div class="pl-last-head"><span>最近出图${list.length > 1 ? ` · ${list.length} 张` : ''}</span>
-        <span class="pl-hist-meta">${fmtWhen(main.createdAt)}${main.seed ? ` · seed ${main.seed}` : ''}</span></div>
+        <span class="pl-hist-meta">${fmtWhen(main.createdAt)}${main.seed ? ` · seed ${main.seed}` : ''}${lastMs ? ` · 耗时 ${fmtDur(lastMs)}` : ''}</span></div>
       ${lastTags ? `<div class="pl-hist-tags">${lastTags}</div>` : ''}
       ${body}
       <div class="pl-last-acts">
@@ -4064,9 +4078,25 @@ function openPromptLab() {
       out.push(g);
     });
     // 一批里按出图顺序排：后端按时间倒序给，index 才是真的先后
-    out.forEach(g => g.images.sort((a, b) =>
-      ((a.meta && a.meta.index) || 0) - ((b.meta && b.meta.index) || 0)));
+    out.forEach(g => {
+      g.images.sort((a, b) =>
+        ((a.meta && a.meta.index) || 0) - ((b.meta && b.meta.index) || 0));
+      // 每张的出图耗时（毫秒）：worker 从提交到取回图片记在 meta.elapsed。
+      // 老图没有这项，只收有值的——平均按「有记录的张数」算，不会被老图摊薄
+      g.elapsed = g.images.map(im => +((im.meta && im.meta.elapsed) || 0)).filter(ms => ms > 0);
+    });
     return out;
+  }
+
+  // 耗时标签：总耗时，多张时再给一个平均每张。老图没记过耗时，整段不出现
+  function durTags(g) {
+    const list = g.elapsed || [];
+    if (!list.length) return '';
+    const total = list.reduce((a, b) => a + b, 0);
+    const avg = list.length > 1
+      ? `<span class="pl-tag time avg" title="总耗时 ÷ 张数">均 ${fmtDur(total / list.length)}/张</span>`
+      : '';
+    return `<span class="pl-tag time" title="从提交到取回图片的净耗时">耗时 ${fmtDur(total)}</span>${avg}`;
   }
 
   // 正在出的那一批：进行中区已经把它露出来了，历史里先不占一行，
@@ -4083,13 +4113,14 @@ function openPromptLab() {
     const thumbs = g.images.map(im =>
       `<img class="pl-hist-thumb" data-iid="${im.id}" src="${im.thumbUrl}" loading="lazy" alt="" title="点击看大图">`).join('');
     const tags = paramTags(p);
+    const dur = durTags(g);   // 总耗时 / 平均耗时：和尺寸、模板一样摆成标签，扫一眼就有量级
     return `
       <div class="pl-hist-row" data-key="${esc(g.key)}">
         ${n > 1 ? `<span class="pl-grid-badge">${n} 张</span>` : ''}
         <div class="pl-hist-thumbs" data-count="${n}">${thumbs}</div>
         <div class="pl-hist-body">
           <p class="pl-hist-prompt">${esc(g.prompt || '（这张图没有记录出图词）')}</p>
-          ${tags || n > 1 ? `<div class="pl-hist-tags">${tags}${n > 1 ? `<span class="pl-tag count">${n} 张</span>` : ''}</div>` : ''}
+          ${tags || dur || n > 1 ? `<div class="pl-hist-tags">${tags}${dur}${n > 1 ? `<span class="pl-tag count">${n} 张</span>` : ''}</div>` : ''}
           <div class="pl-hist-meta">${fmtWhen(g.createdAt)}${g.seed ? ` · seed ${g.seed}` : ''}${n > 1 ? ` · ${n} 张` : ''}${moreBtnHtml}</div>
         </div>
         <div class="pl-hist-acts">
@@ -4244,6 +4275,21 @@ function openPromptLab() {
     }
     rows.push(['Seed', seedText]);
     rows.push(['出图时间', fmtWhen(g.createdAt)]);
+    // 耗时：总耗时 = 各张相加；平均 = 总耗时 ÷ 有记录的张数；一批多张再把每张列出来。
+    // 老图没记过耗时，这几行整段跳过，不留一屏「—」
+    const msList = g.elapsed || [];
+    if (msList.length) {
+      const total = msList.reduce((a, b) => a + b, 0);
+      rows.push(['总耗时', fmtDur(total)]);
+      if (msList.length > 1) rows.push(['平均耗时', `${fmtDur(total / msList.length)} / 张`]);
+      if (n > 1) {
+        const per = g.images.map((im, i) => {
+          const ms = +((im.meta && im.meta.elapsed) || 0);
+          return ms > 0 ? `${i + 1}. ${fmtDur(ms)}` : '';
+        }).filter(Boolean).join(' · ');
+        if (per) rows.push(['每张耗时', per]);
+      }
+    }
     rows.push(['图片', n > 1 ? `${n} 张（同一批）` : '1 张']);
     // 一批多张摆网格（缩略图省流量，点开才是原图），一张就是单张大图
     const thumbs = g.images.map(im => ({ id: im.id, url: im.thumbUrl || im.url }));

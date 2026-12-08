@@ -1069,6 +1069,9 @@ mark.hl.on::before { color: #fff; }
 .pl-tag.wf { color: var(--accent); border-color: #e6d3b9; background: var(--accent-soft); }
 .pl-tag.wf.off { color: var(--muted); border-color: var(--line); background: var(--panel-2); }
 .pl-tag.count { color: var(--muted); }
+/* 出图耗时：总耗时 +（多张时）平均每张。等宽数字让「哪批更慢」一眼可比 */
+.pl-tag.time { font-family: var(--mono); color: var(--muted); }
+.pl-tag.time.avg { color: var(--ink-2); border-style: dashed; }
 
 /* 出图参数详情：大图 + 完整出图词 + 两列参数表 */
 .pl-detail { display: flex; flex-direction: column; gap: 10px; }
