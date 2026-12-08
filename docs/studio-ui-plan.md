@@ -280,11 +280,26 @@
 用不上），左边占满剩下的宽度，右边是「出图」，高度对齐到 33px。
 快捷键盘操作还在（Ctrl / ⌘ + Enter 照旧直接出图），只是不再写出来。
 一栏放不下时（`.pl-shell.wide` 的 300–380 左栏、手机 ≤720）参数条独占一行，
-按钮落到下一行——否则模板名会被压成两三个字。比例胶囊留在下面一行（现在成了最后一排）。
+按钮落到下一行——否则模板名会被压成两三个字。
+
+**画面比例也收成胶囊**：原来八个方块常驻一整排，占掉一整行还只干一件事。现在：
+
+- 参数条最左一颗「▭ 9:16 ▾」——图标按当前比例画（13px 内的小方框，宽高比就是它的形状），
+  文字写比例本身；手填宽高填出非预设比例时，框变虚线、文字写「自定义」。
+- 点开是 4×2 的比例格子（同一套 `.ratio-chip`，`bindSizePicker` 的联动一行没改），
+  点一格就地换尺寸并收起，焦点落回胶囊。
+- 摘要因此不再重复比例（`1344 × 768 · 1 张`），比例只在胶囊上说一次。
+- 比例浮层是参数条里唯一靠左的浮层，所以加了 `data-align="start"`：右对齐会离自己的
+  按钮隔着整条，箭头也就指不到人了。
+
+| 文件 | 改动 |
+|---|---|
+| `assets/studio.js` | 比例胶囊 + 比例格子浮层（`paintRatioBtn`）；摘要去掉比例；`placePop` 支持 `data-align="start"` |
+| `assets/app.css` | `.pl-ratio-grid` / `.pl-ratio-btn` / `.pl-ratio-ico` / `.pl-ratio-pop`；删 `.pl-params` / `.pl-ratio` |
 
 | 文件 | 改动 |
 |---|---|
 | `assets/studio.js` | 摘要改纯展示；模板改胶囊菜单（`plWf` 状态，去掉原生 `select`）；`#plMore` 变上弹浮层；新增 `placePop` / `followPop` / `openPop` / `closePop`；参数条移入 `.pl-prompt-foot`，删掉 `.pl-kbd` 提示 |
 | `assets/app.css` | 删 `.pl-summary` / `.pl-more` 那套，新增 `.pl-bar*` / `.pl-pop*` / `.pl-wf-item`；`.pl-prompt-foot` 改成「参数条 + 出图」一行，窄栏 / 手机换行 |
-| `studio.html` | `app.css?v=51` / `studio.js?v=6` |
-| `index.html` | `app.css?v=51` |
+| `studio.html` | `app.css?v=52` / `studio.js?v=7` |
+| `index.html` | `app.css?v=52` |

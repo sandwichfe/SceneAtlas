@@ -899,14 +899,14 @@ mark.hl.on::before { color: #fff; }
 /* 按钮和参数条同高，一条线上看着才齐 */
 .pl-prompt-foot .pl-gen { flex: 0 0 auto; min-width: 108px; min-height: 33px; }
 
-/* 参数区：比例常驻（形状比文字更快认出构图），分辨率 / 数量 / 模板在上面那条参数条里 */
-.pl-params { display: flex; flex-direction: column; gap: 8px; }
-.pl-ratio { gap: 6px; }
+/* 画面比例格子：八种比例做成 4×2 的方块，平时收在胶囊里，点开才出现 */
+.pl-ratio-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .ratio-chip {
   display: flex; flex-direction: column; align-items: center; gap: 3px;
   min-width: 46px; padding: 5px 7px; border-radius: 8px;
   font-size: 10.5px; line-height: 1;
 }
+.pl-ratio-grid .ratio-chip { min-width: 0; width: 100%; padding: 8px 4px; }
 .ratio-chip i { display: block; border: 1.5px solid currentColor; border-radius: 2px; opacity: .55; }
 .ratio-chip span { font-variant-numeric: tabular-nums; }
 .ratio-chip.on i { opacity: 1; background: rgba(253, 251, 246, .22); }
@@ -931,6 +931,15 @@ mark.hl.on::before { color: #fff; }
   transition: border-color .13s ease, background .13s ease, color .13s ease;
 }
 .pl-bar-btn:hover { border-color: var(--accent); color: var(--accent); }
+/* 比例胶囊：一颗小方框当图标，宽高比就是框的形状；不缩，缩了只剩省略号没意义 */
+.pl-ratio-btn { flex: 0 0 auto; }
+.pl-ratio-ico {
+  flex: 0 0 auto; display: block;
+  border: 1.5px solid currentColor; border-radius: 2px; opacity: .6;
+}
+.pl-ratio-btn:hover .pl-ratio-ico, .pl-ratio-btn.open .pl-ratio-ico { opacity: 1; }
+/* 手填出非预设比例时，用虚线框表示「不在预设里」 */
+.pl-ratio-ico.dashed { border-style: dashed; }
 .pl-bar-btn.open { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .pl-wf-btn .pl-wf-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 没选模板 = 跟随设置：虚线 + 灰字，一眼看出「不是具名的某一套」 */
@@ -968,6 +977,8 @@ mark.hl.on::before { color: #fff; }
 .pl-pop.down { animation-name: plPopDown; }
 
 .pl-tune-pop { display: flex; flex-direction: column; gap: 10px; }
+/* 比例格子比参数浮层窄：4 列方块，两行放完八种比例 */
+.pl-ratio-pop { width: min(268px, calc(100vw - 20px)); display: flex; flex-direction: column; gap: 9px; }
 .pl-pop-head { display: flex; align-items: center; gap: 8px; color: var(--ink); }
 .pl-pop-head b { font-weight: 600; }
 .pl-pop-x {
@@ -1571,6 +1582,9 @@ mark.hl.on::before { color: #fff; }
   .mrow { flex-direction: column; gap: 10px; }
   /* 参数浮层在手机上贴边铺满，别让人在窄缝里找输入框 */
   .pl-pop { width: calc(100vw - 20px); }
+  /* 比例格子只有 4 列方块，铺满整屏反而难看，保持固定宽度 */
+  .pl-ratio-pop { width: min(268px, calc(100vw - 20px)); }
+  .pl-ratio-grid .ratio-chip { padding: 9px 4px; }
   .pl-wf-item { padding: 9px 10px; }
   .pl-pop-x { width: 30px; height: 30px; font-size: 19px; }
   /* 手机上名称列收窄，值那列才有地方打字 */

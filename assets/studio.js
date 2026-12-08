@@ -27,10 +27,16 @@ function mount(root) {
     <div class="pl-direct">
       <textarea id="plPrompt" rows="7" spellcheck="false" placeholder="例：cinematic still, a lone woman on a rainy rooftop at night, neon reflections, 35mm"></textarea>
       <div class="pl-prompt-foot">
-        <!-- 参数条：左边一行摘要只管展示，右边两颗胶囊各干一件事——
-             模板就地切换（不跳页、不开弹窗），其余参数点「参数」往上弹一层浮层。
-             原来这块是「Ctrl / ⌘ + Enter」的提示，用不上，正好把下面的参数条挪上来 -->
+        <!-- 参数条：左边比例胶囊，中间一行摘要（宽高 / 张数，纯展示），右边模板胶囊 + 参数胶囊。
+             三颗胶囊各开一层往上弹的浮层，就地改、不改页面布局。
+             原来这块是「Ctrl / ⌘ + Enter」的提示，用不上，正好把参数条挪上来 -->
         <div class="pl-bar">
+          <!-- 画面比例：原来占一整排八个方块，现在收成一颗胶囊，点开是 4×2 的比例格子 -->
+          <button id="plRatioBtn" class="pl-bar-btn pl-ratio-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="plRatioMenu" title="画面比例">
+            <i id="plRatioIco" class="pl-ratio-ico" aria-hidden="true"></i>
+            <span id="plRatioName">16:9</span>
+            <span class="pl-bar-caret" aria-hidden="true">▾</span>
+          </button>
           <span id="plSummaryText" class="pl-bar-sum"></span>
           <button id="plWfBtn" class="pl-bar-btn pl-wf-btn" aria-haspopup="listbox" aria-expanded="false" title="切换工作流模板">
             <span id="plWfName" class="pl-wf-name">跟随设置</span>
@@ -42,16 +48,20 @@ function mount(root) {
         </div>
         <button id="plGen" class="btn primary pl-gen">出图</button>
       </div>
-    </div>
-    <div class="pl-params">
-      <div class="chip-picker pl-ratio" id="plRatio">${SIZE_RATIOS.map(k => {
-        const [a, b] = k.split(':').map(Number);
-        const r = a / b;
-        const iw = r >= 1 ? 20 : 20 * r;
-        const ih = r >= 1 ? 20 / r : 20;
-        return `<button class="chip ratio-chip" data-ratio="${k}" title="${k} 构图">
-          <i style="width:${iw.toFixed(1)}px;height:${ih.toFixed(1)}px"></i><span>${k}</span></button>`;
-      }).join('')}</div>
+
+      <!-- 画面比例格子：点一格就地换尺寸，选完自己收 -->
+      <div id="plRatioMenu" class="pl-pop pl-ratio-pop hidden" data-align="start" role="dialog" aria-label="画面比例">
+        <div class="pl-pop-head"><b>画面比例</b>
+          <button class="pl-pop-x" data-pop-close aria-label="关闭">×</button></div>
+        <div class="chip-picker pl-ratio-grid" id="plRatio">${SIZE_RATIOS.map(k => {
+          const [a, b] = k.split(':').map(Number);
+          const r = a / b;
+          const iw = r >= 1 ? 20 : 20 * r;
+          const ih = r >= 1 ? 20 / r : 20;
+          return `<button class="chip ratio-chip" data-ratio="${k}" title="${k} 构图">
+            <i style="width:${iw.toFixed(1)}px;height:${ih.toFixed(1)}px"></i><span>${k}</span></button>`;
+        }).join('')}</div>
+      </div>
 
       <!-- 模板菜单：锚在按钮上方弹出，宽度跟着参数条走（data-fit），点哪项就地换哪套 -->
       <div id="plWfMenu" class="pl-pop pl-wf-pop hidden" data-fit="bar" role="listbox" aria-label="工作流模板"></div>
@@ -106,7 +116,11 @@ function mount(root) {
   const queueBar = m.querySelector('#plQueue');        // 出图页顶部：出图中 / 排队中的一条提示
   const histViewBtn = m.querySelector('#plHistView');  // 历史：列表 / 网格切换
   const histTop = m.querySelector('#plHistTop');      // 历史：滚下去以后回到顶部
-  const sumText = m.querySelector('#plSummaryText');   // 参数条左侧摘要：纯展示，不可点
+  const ratioBtn = m.querySelector('#plRatioBtn');     // 参数条左头：画面比例胶囊
+  const ratioNameEl = m.querySelector('#plRatioName');
+  const ratioIcoEl = m.querySelector('#plRatioIco');
+  const ratioMenu = m.querySelector('#plRatioMenu');   // 比例格子（浮层）
+  const sumText = m.querySelector('#plSummaryText');   // 参数条中间：宽高 / 张数，纯展示
   const wfBtn = m.querySelector('#plWfBtn');           // 参数条右侧：就地切模板
   const wfNameEl = m.querySelector('#plWfName');
   const wfMenu = m.querySelector('#plWfMenu');         // 模板菜单（浮层）
@@ -234,17 +248,28 @@ function mount(root) {
 
   /* ---------- 参数条 / 浮层 / 宽高对齐 / 提示词历史 ---------- */
 
-  // 摘要只做展示：多少像素、什么比例、几张。模板名归右边那颗胶囊，同一条里不说两遍
+  // 摘要只做展示：多少像素、几张。比例在自己的胶囊上，模板名在模板胶囊上，同一条里不说两遍
   function paintSummary() {
     const w = +wIn.value || 0;
     const h = +hIn.value || 0;
     const bits = [];
     if (w > 0 && h > 0) bits.push(`${w} × ${h}`);
-    const r = litRatio();
-    if (r) bits.push(r);
     bits.push(`${plCount} 张`);
     sumText.textContent = bits.join(' · ');
     sumText.title = `当前参数：${bits.join(' · ')}`;
+    paintRatioBtn();
+  }
+  // 比例胶囊：图标按当前比例画（宽高比映射成 13px 内的小方框），文字写比例本身；
+  // 手填宽高填出了非预设比例时，chip 一个都不亮，这里就写「自定义」
+  function paintRatioBtn() {
+    const key = litRatio();
+    ratioNameEl.textContent = key || '自定义';
+    const [a, b] = (key || '1:1').split(':').map(Number);
+    const r = (a || 1) / (b || 1);
+    ratioIcoEl.style.width = `${(r >= 1 ? 13 : 13 * r).toFixed(1)}px`;
+    ratioIcoEl.style.height = `${(r >= 1 ? 13 / r : 13).toFixed(1)}px`;
+    ratioIcoEl.classList.toggle('dashed', !key);
+    ratioBtn.title = key ? `画面比例：${key} · 点击换一个` : '自定义尺寸 · 点击换个比例';
   }
 
   /* 浮层（模板菜单 / 参数）都贴着自己的按钮：默认往上弹——下面就是「出图」和结果，
@@ -258,7 +283,7 @@ function mount(root) {
     const r = anchor.getBoundingClientRect();
     const f = ref ? ref.getBoundingClientRect() : r;
     return [Math.round(r.left), Math.round(r.top), Math.round(r.width),
-      Math.round(f.right), Math.round(node.getBoundingClientRect().height)].join(',');
+      Math.round(f.left), Math.round(f.right), Math.round(node.getBoundingClientRect().height)].join(',');
   }
   function placePop(node, anchor, ref) {
     // 显示 → 立刻量 → 立刻摆：同一轮任务里做完，浏览器还没机会画，不会闪
@@ -280,8 +305,9 @@ function mount(root) {
       else top = 8;                                  // 两头都放不下：贴顶，先保住内容
     }
     top = Math.max(8, Math.min(top, vh - box.height - 8));
-    // 右边齐着参数条的右缘（不是按钮）：两颗胶囊不在条尾也能和整条对齐
-    let left = f.right - box.width;
+    // 默认右边齐着参数条的右缘（不是按钮）：胶囊不在条尾也能和整条对齐；
+    // 靠条头的浮层（比例）反过来齐左缘，否则离自己的按钮隔了整条
+    let left = node.dataset.align === 'start' ? f.left : f.right - box.width;
     left = Math.max(10, Math.min(left, vw - box.width - 10));
     node.style.top = `${Math.round(top)}px`;
     node.style.left = `${Math.round(left)}px`;
@@ -317,9 +343,9 @@ function mount(root) {
     anchor.classList.add('open');
     placePop(node, anchor, ref);
     if (!popRaf) popRaf = requestAnimationFrame(followPop);
-    // 模板菜单：把焦点落到当前那项，键盘用户 Tab 进来就在正确的位置
-    if (node === wfMenu) {
-      const cur = node.querySelector('.pl-wf-item.on') || node.querySelector('.pl-wf-item');
+    // 模板 / 比例这两份清单：焦点落到当前那项，键盘用户 Tab 进来就在正确的位置
+    if (node === wfMenu || node === ratioMenu) {
+      const cur = node.querySelector('.on') || node.querySelector('.pl-wf-item, .ratio-chip');
       if (cur) cur.focus({ preventScroll: true });
     }
   }
@@ -334,7 +360,12 @@ function mount(root) {
   }, true);
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && pop) closePop(); });
 
-  moreBox.querySelectorAll('[data-pop-close]').forEach(b => { b.onclick = closePop; });
+  m.querySelectorAll('[data-pop-close]').forEach(b => { b.onclick = closePop; });
+  ratioBtn.onclick = () => openPop(ratioMenu, ratioBtn, paramBar);
+  // 点一格就换尺寸（chip 自己的 onclick 由 bindSizePicker 挂），换完把格子收掉
+  ratioMenu.addEventListener('click', e => {
+    if (e.target.closest('.ratio-chip')) closePop();
+  });
   tuneBtn.onclick = () => {
     // 打开前按当前宽高重算档位 / 比例 chip：手填过 5000 之类的值也要亮对
     if (!pop || pop.node !== moreBox) sizePicker.mark();
