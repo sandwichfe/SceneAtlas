@@ -539,20 +539,35 @@ function mount(root) {
 
   /* ---------- 结果位：出图中放骨架，失败放重试卡 ----------
      CSS 里的 .pl-skel 本来就是干这个的（按 --pl-ratio 占位 + 扫光 + 转圈），之前一直没接线。
-     提交后立刻按本次宽高比占住位置，出完由 paintLast 在原位换成真图，列表不会跳。 */
+     提交后立刻按本次宽高比占住位置，出完由 paintLast 在原位换成真图，列表不会跳。
+     这个位置一次只放一张卡：出图中 / 失败卡在场时，「最近出图」先让开，
+     出完（或把失败卡收起来）再回来——两块都是整块大卡片，摞在一起纯占地方。 */
   let skelRatio = '';   // 当前骨架对应的比例：只有比例变了才重建 DOM，扫光动画不会每秒从头来
+  let lastReady = false;   // 「最近出图」里有没有内容（还没出过图、或图被删光了就是空）
+
+  function hideBox(node, hide) {
+    if (node.classList.contains('hidden') !== hide) node.classList.toggle('hidden', hide);
+  }
+  /* 结果位归谁：有任务在跑 / 有失败卡 → 骨架 / 重试卡；都没有 → 「最近出图」。
+     轮询每秒都会调到，值没变就一个 DOM 属性都不碰。 */
+  function syncResultSlot() {
+    const busy = pendings.length > 0 || pendFails.length > 0;
+    hideBox(skelBox, !busy);
+    hideBox(lastBox, busy || !lastReady);
+  }
 
   function paintStage() {
     if (!pendings.length && !pendFails.length) {
-      if (!skelBox.classList.contains('hidden')) {   // 每秒都会被调到，没变化就别碰 DOM
-        skelBox.classList.add('hidden');
+      // 收尾：清掉骨架 / 重试卡留下的内容，位置还给「最近出图」
+      if (skelBox.innerHTML) {
         skelBox.innerHTML = '';
         skelRatio = '';
         skelBox.dataset.fid = '';
       }
+      syncResultSlot();
       return;
     }
-    if (!pendings.length) { paintStageFail(pendFails[0]); return; }
+    if (!pendings.length) { paintStageFail(pendFails[0]); syncResultSlot(); return; }
     const it = pendings.find(x => x.status === 'running') || pendings[0];
     const w = +it.width > 0 ? +it.width : 1024;
     const h = +it.height > 0 ? +it.height : 576;
@@ -583,6 +598,7 @@ function mount(root) {
       const done = Math.min(n, (it.imageIds || []).length);
       hint.textContent = `${w} × ${h}` + (n > 1 ? ` · ${done}/${n} 张` : '');
     }
+    syncResultSlot();   // 骨架已经就位，把「最近出图」收起来
   }
 
   // 失败不只在历史里留一行：结果位放一张能直接重试的卡，用户不用翻列表
@@ -1073,17 +1089,18 @@ function mount(root) {
     return `<div class="pl-batch-grid" style="--cols:${cols}">${cells}</div>`;
   }
 
-  // 「最近出图」卡：最近完成的一张（或一批多张），看大图 / 再来一张 / 复制 / 下载
+  // 「最近出图」卡：最近完成的一张（或一批多张），看大图 / 再来一张 / 复制 / 下载。
+  // 显不显示由 syncResultSlot 统一决定：有任务在跑就先让位给骨架，别跟「出图中」抢地方
   function paintLast(im, opts, images) {
     const list = (images && images.length) ? images : (im ? [im] : []);
     lastIds = new Set(list.map(x => x.id));
-    if (!list.length) {
-      lastBox.classList.add('hidden');
+    lastReady = list.length > 0;
+    if (!lastReady) {
       lastBox.innerHTML = '';
+      syncResultSlot();
       return;
     }
     const main = list[0];
-    lastBox.classList.remove('hidden');
     const body = list.length > 1
       ? fanHtml(list)
       : `<img class="pl-last-img" src="${main.url}" alt="最近出图" title="点击看大图">`;
@@ -1125,6 +1142,7 @@ function mount(root) {
         else if (act === 'hist') switchTab('hist');
       };
     });
+    syncResultSlot();   // 内容建好了再决定露不露脸（正在出图时它仍然让位给骨架）
   }
 
   // 出图词默认铺三行，超出才给「展开全文」；页面藏起来时量不到高度，切到该页会再补一次
