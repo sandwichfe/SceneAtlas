@@ -4,24 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>场景绘卷</title>
-<link rel="stylesheet" href="assets/app.css?v=43">
+<link rel="stylesheet" href="assets/app.css?v=46">
 </head>
 <body>
 
 <header class="topbar">
   <!-- 手机端：章节抽屉开关（桌面隐藏） -->
   <button id="btnDrawer" class="btn ghost drawer-btn" title="章节列表">☰</button>
-  <div class="brand">
-    <span class="mark"></span>
-    <span class="bname">场景绘卷</span>
-    <span class="bsub">小说 · 章节 · 分镜 · 成图</span>
-    <span class="ver">v2.0</span>
-  </div>
-  <!-- 一级切换：作品 = 小说工作台；出图台 = 不挂任何作品的提示词出图 -->
-  <nav id="modeNav" class="mode-nav" title="切换工作台 / 出图台">
-    <button data-mode="work" class="on">作品</button>
-    <button data-mode="studio" title="不挂分镜、不挂原文，写提示词直接出图">出图台</button>
-  </nav>
+  <!-- 一级切换：场景绘卷 = 本页（作品工作台）；出图台 = 独立页 studio.html（选哪项就跳哪页） -->
+  <select id="modeNav" class="mode-select" title="切换场景绘卷 / 出图台" aria-label="切换场景绘卷 / 出图台">
+    <option value="index.html" selected>场景绘卷</option>
+    <option value="studio.html">出图台</option>
+  </select>
   <input id="projTitle" class="proj-title" placeholder="未命名作品" value="">
   <div class="topbar-actions">
     <!-- 当前作品的动作：没有作品时这些按钮都该禁用 -->
@@ -188,16 +182,6 @@
   </aside>
 </main>
 
-<!-- 出图台：一级视图，和作品数据无关，出图历史也是全局的 -->
-<section id="studioView" class="studio hidden">
-  <div class="studio-head">
-    <div class="studio-title">
-      <h2>出图台</h2>
-    </div>
-  </div>
-  <div id="studioBody" class="studio-body"></div>
-</section>
-
 <div id="modalRoot"></div>
 <div id="toastRoot" class="toast-root"></div>
 
@@ -212,6 +196,7 @@
 <script src="assets/store.js?v=8"></script>
 <script src="assets/split.js?v=3"></script>
 <script src="assets/api.js?v=13"></script>
-<script src="assets/app.js?v=53"></script>
+<script src="assets/core.js?v=2"></script>
+<script src="assets/app.js?v=54"></script>
 </body>
 </html>

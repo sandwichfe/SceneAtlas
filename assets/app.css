@@ -48,23 +48,6 @@ button { cursor: pointer; }
   position: relative;
   z-index: 20;
 }
-.brand { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.mark {
-  width: 16px; height: 16px;
-  border: 1.5px solid var(--ink);
-  border-radius: 3px;
-  position: relative;
-}
-.mark::after {
-  content: ""; position: absolute; inset: 3px 3px auto 3px;
-  height: 1.5px; background: var(--accent);
-}
-.bname { font-size: 14px; font-weight: 600; letter-spacing: .5px; }
-.bsub { font-size: 11px; color: var(--muted); letter-spacing: .3px; }
-.ver {
-  font-size: 10px; color: var(--muted); border: 1px solid var(--line);
-  border-radius: 4px; padding: 0 4px; line-height: 1.5; margin-left: 2px;
-}
 .proj-title {
   flex: 1;
   max-width: 300px;
@@ -79,29 +62,30 @@ button { cursor: pointer; }
 /* 空白页（没打开作品）时书名没有可改的对象，置灰就行 */
 .proj-title:disabled { opacity: .5; background: transparent; border-color: transparent; }
 .topbar-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.topbar-actions .btn { display: inline-flex; align-items: center; }
+/* 出图台没有「更多」菜单：设置入口始终留在顶栏右侧，位置和作品页一致 */
+body.page-studio .topbar-actions { display: flex; }
 .act-group { display: flex; gap: 8px; align-items: center; }
 /* 作用域分隔：左边是当前作品的动作，右边是全局入口，别混成一条 */
 .topbar-sep { width: 1px; height: 20px; background: var(--line-2); }
 
-/* 一级切换：作品（小说工作台）/ 出图台（不挂作品的提示词出图） */
-.mode-nav {
-  flex-shrink: 0; display: inline-flex; gap: 2px; padding: 2px;
-  border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel-2);
+/* 一级切换：作品 / 出图台。两个独立页面，用一条下拉表达「现在在哪」，选完直接跳 */
+.mode-select {
+  flex-shrink: 0;
+  appearance: none; -webkit-appearance: none;
+  border: 1px solid var(--line-2); border-radius: 8px;
+  background-color: var(--panel-2);
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23837d74' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  color: var(--ink);
+  font-size: 12px; font-weight: 600; line-height: 1.4;
+  padding: 5px 26px 5px 11px;
+  cursor: pointer;
+  white-space: nowrap;
 }
-.mode-nav button {
-  border: none; background: transparent; color: var(--muted);
-  font-size: 12px; line-height: 1.4; padding: 4px 11px; border-radius: 6px;
-  white-space: nowrap; transition: .12s;
-}
-.mode-nav button:hover { color: var(--ink-2); }
-.mode-nav button.on {
-  background: var(--panel); color: var(--ink); font-weight: 600;
-  box-shadow: 0 1px 2px rgba(30,26,20,.14);
-}
-/* 出图台模式下，书名与「当前作品的动作」都不适用，收掉 */
-body.mode-studio .proj-title,
-body.mode-studio #workActions,
-body.mode-studio .topbar-sep { display: none; }
+.mode-select:hover { border-color: var(--muted); }
+.mode-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* 出图串语言切换：只影响最终提示词的拼装与展示，两份串都存着 */
 .lang-switch {
@@ -1367,8 +1351,7 @@ mark.hl.on::before { color: #fff; }
   .reader-side { flex-basis: 240px; }
   /* 章头控件在这个宽度也容易挤，允许折行 */
   .bh-right { flex-wrap: wrap; gap: 8px; }
-  /* 顶栏想把那排按钮留住，就得让品牌副标题和作品名让出宽度 */
-  .bsub, .ver { display: none; }
+  /* 顶栏想把那排按钮留住，就得让作品名让出宽度 */
   .proj-title { min-width: 0; }
 }
 @media (max-width: 1000px) {
@@ -1379,7 +1362,6 @@ mark.hl.on::before { color: #fff; }
     box-shadow: -12px 0 32px -16px rgba(30, 26, 20, .35);
   }
   .board-empty { inset: 120px 0 0 180px; }
-  .bsub { display: none; }
 }
 
 /* ---------- 窄屏顶栏（≤960）：放不下那排按钮了，才收进「更多」菜单 ---------- */
@@ -1391,9 +1373,8 @@ mark.hl.on::before { color: #fff; }
 }
 
 @media (max-width: 960px) {
-  /* 品牌区瘦身，作品名吃掉剩余宽度，其余按钮收进「更多」 */
+  /* 顶栏收紧：作品名吃掉剩余宽度，其余按钮收进「更多」 */
   .topbar { gap: 8px; padding: 0 10px; }
-  .bsub, .ver { display: none; }
   .more-btn {
     display: inline-flex; align-items: center; justify-content: center;
     min-width: 34px; min-height: 32px; padding: 4px 8px; font-size: 15px;
@@ -1432,9 +1413,8 @@ mark.hl.on::before { color: #fff; }
     display: inline-flex; align-items: center; justify-content: center;
     min-width: 34px; min-height: 32px; padding: 4px 8px; font-size: 15px;
   }
-  /* 手机顶栏太窄：品牌只留方块标，给模式切换和书名腾位置 */
-  .bname { display: none; }
-  .mode-nav button { padding: 4px 9px; font-size: 11.5px; }
+  /* 手机顶栏太窄：切换下拉收窄一点，给书名腾位置 */
+  .mode-select { padding: 4px 24px 4px 9px; font-size: 11.5px; }
   .proj-title { padding: 4px 6px; }
 
   /* 出图台铺满：标题行瘦身，画布贴到屏幕边，滚动手感跟工作台一致 */
