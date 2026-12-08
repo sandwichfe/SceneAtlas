@@ -910,36 +910,105 @@ mark.hl.on::before { color: #fff; }
 .ratio-chip i { display: block; border: 1.5px solid currentColor; border-radius: 2px; opacity: .55; }
 .ratio-chip span { font-variant-numeric: tabular-nums; }
 .ratio-chip.on i { opacity: 1; background: rgba(253, 251, 246, .22); }
-/* 参数摘要：本身就是一个开关键——右侧挂一颗实心胶囊写「展开参数 / 收起参数」，
-   光靠一行小字 + 灰色箭头不够，看不出可点 */
-.pl-summary {
-  display: flex; align-items: center; gap: 8px;
-  padding: 5px 6px 5px 11px; border: 1px dashed var(--line-2); border-radius: 8px;
+/* 参数条：左边一行摘要（纯展示，点了没反应），右边两颗胶囊——
+   模板就地切换，「参数」开一层往上弹的浮层。原来那套「整条可点 + 往下展开」
+   会把「出图」按钮一路顶下去，而参数并不常改，收进浮层更稳。 */
+.pl-bar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 4px 4px 11px; border: 1px solid var(--line); border-radius: 9px;
   background: var(--panel-2); color: var(--ink-2); font-size: 11.5px;
-  font-variant-numeric: tabular-nums; text-align: left;
-  transition: border-color .13s ease, background .13s ease;
+  font-variant-numeric: tabular-nums;
 }
-.pl-summary:hover { border-style: solid; border-color: var(--accent); background: var(--panel); }
-.pl-summary #plSummaryText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pl-sum-toggle {
-  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px;
+/* 摘要让位给模板名，但至少留够「1344 × 768」这一小截，别被压成省略号 */
+.pl-bar-sum { flex: 1 1 auto; min-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-bar-btn {
+  /* 模板名可能很长：不设百分比上限，中间空着就让它长（真放不下时它先让步，shrink 3） */
+  flex: 0 3 auto; max-width: none; min-width: 0;
+  display: inline-flex; align-items: center; gap: 3px;
   padding: 3px 9px; border-radius: 99px;
-  background: var(--accent); color: #fff;
-  font-size: 11px; font-weight: 600; line-height: 15px;
-  transition: background .13s ease, color .13s ease;
+  border: 1px solid var(--line-2); background: var(--panel); color: var(--ink-2);
+  font-size: 11px; line-height: 15px;
+  transition: border-color .13s ease, background .13s ease, color .13s ease;
 }
-.pl-sum-caret { font-size: 9px; line-height: 1; color: inherit; transition: transform .18s ease; }
-.pl-summary.open { border-style: solid; border-color: var(--accent); }
-.pl-summary.open .pl-sum-toggle { background: var(--accent-soft); color: var(--accent); }
-.pl-summary.open .pl-sum-caret { transform: rotate(180deg); }
-.pl-more { display: flex; flex-direction: column; gap: 10px; }
-.pl-more .mfield { min-width: 0; }   /* 模板名很长时别把一栏撑破 */
-/* 桌面横排的列宽。注意别用行内 style 写 flex-basis：手机端 .mrow 会变成竖排，
-   那时的 flex-basis 会直接当高度用，把参数区撑出一堆空白（已踩过）。 */
-.pl-more .mrow > .mfield { flex: 1 1 120px; }
-.pl-more .mrow > .pl-f-count { flex: 0 0 116px; }
-.pl-more .mrow > .pl-f-wh { flex: 0 0 96px; }
+.pl-bar-btn:hover { border-color: var(--accent); color: var(--accent); }
+.pl-bar-btn.open { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.pl-wf-btn .pl-wf-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 没选模板 = 跟随设置：虚线 + 灰字，一眼看出「不是具名的某一套」 */
+.pl-wf-btn.is-set { border-style: dashed; color: var(--muted); }
+.pl-bar-caret { font-size: 9px; line-height: 1; opacity: .75; transition: transform .18s ease; }
+.pl-bar-btn.open .pl-bar-caret { transform: rotate(180deg); }
+.pl-tune-btn { flex: 0 0 auto; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.pl-tune-btn:hover, .pl-tune-btn.open { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pl-tune-ico { font-size: 10.5px; line-height: 1; }
 .pl-size-note { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.5; }
+
+/* ---------- 浮层：模板菜单 / 参数（position:fixed，不进文档流） ---------- */
+.pl-pop {
+  position: fixed; z-index: 70;
+  width: min(340px, calc(100vw - 20px));
+  padding: 10px 12px 12px;
+  border: 1px solid var(--line-2); border-radius: 11px;
+  background: var(--panel); color: var(--ink-2); font-size: 12px;
+  box-shadow: 0 20px 44px -20px rgba(30, 26, 20, .45), 0 2px 6px rgba(30, 26, 20, .07);
+  animation: plPop .14s ease;
+}
+/* 小箭头指回触发它的按钮：--arrow-x 由脚本按按钮中心算，左右被夹过也不指歪 */
+.pl-pop::after {
+  content: ""; position: absolute; left: var(--arrow-x, 50%); bottom: -6px;
+  width: 10px; height: 10px; margin-left: -5px; background: var(--panel);
+  border-right: 1px solid var(--line-2); border-bottom: 1px solid var(--line-2);
+  transform: rotate(45deg);
+}
+.pl-pop.down::after {
+  bottom: auto; top: -6px;
+  border: 0; border-left: 1px solid var(--line-2); border-top: 1px solid var(--line-2);
+}
+@keyframes plPop { from { opacity: 0; transform: translateY(7px); } }
+@keyframes plPopDown { from { opacity: 0; transform: translateY(-7px); } }
+.pl-pop.down { animation-name: plPopDown; }
+
+.pl-tune-pop { display: flex; flex-direction: column; gap: 10px; }
+.pl-pop-head { display: flex; align-items: center; gap: 8px; color: var(--ink); }
+.pl-pop-head b { font-weight: 600; }
+.pl-pop-x {
+  margin-left: auto; width: 22px; height: 22px;
+  border: 0; border-radius: 5px; background: transparent;
+  color: var(--muted); font-size: 16px; line-height: 1;
+}
+.pl-pop-x:hover { background: var(--panel-2); color: var(--ink); }
+/* 浮层比参数栏宽，宽高才有地方并排；窄屏时自然变成上下两条 */
+.pl-pop-row { display: flex; gap: 8px; align-items: flex-start; }
+.pl-pop-row > .mfield { flex: 1 1 0; min-width: 0; }
+.pl-pop .mfield label { font-size: 11px; }
+
+/* 模板菜单：一项一行，勾在左边。名字是唯一主角——模板名常带「▶▷…+SeedVR2-int8图像放大」
+   这种长尾巴，一行放不下就折成两行，最多两行再省略，别让人猜「…」后面是什么 */
+.pl-wf-pop {
+  /* 宽度由脚本按参数条给（data-fit="bar"，上限 520）；这里是没脚本时的兜底 */
+  width: min(420px, calc(100vw - 20px));
+  padding: 5px; display: flex; flex-direction: column;
+  /* 项间留白要比项内行距大：折成两行时才看得出第二行还属于上一条 */
+  gap: 5px;
+  max-height: min(62vh, 360px); overflow-y: auto;
+}
+.pl-wf-item {
+  display: flex; align-items: flex-start; gap: 6px; width: 100%;
+  padding: 6px 8px; border: 0; border-radius: 7px; background: none;
+  color: var(--ink-2); font-size: 12px; font-weight: 400; text-align: left;
+  line-height: 16px;
+}
+.pl-wf-item:hover { background: var(--panel-2); color: var(--ink); }
+.pl-wf-item.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+/* 勾和右侧注解都对齐名字的第一行 */
+.pl-wf-check { flex: 0 0 11px; font-size: 11px; line-height: 16px; opacity: 0; }
+.pl-wf-item.on .pl-wf-check { opacity: 1; }
+.pl-wf-txt {
+  flex: 1 1 auto; min-width: 0; overflow: hidden;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;   /* xxx-int8 / SeedVR2 这种长串也允许断行，不然还是溢出 */
+  text-overflow: ellipsis;
+}
+.pl-wf-note { flex: 0 0 auto; font-size: 10.5px; line-height: 16px; color: var(--muted); font-weight: 400; }
 /* 键盘焦点：输入框那几条把 outline 去掉了，这里补一圈看得见的环 */
 .pl-shell button:focus-visible,
 .pl-shell textarea:focus-visible,
@@ -1259,7 +1328,8 @@ mark.hl.on::before { color: #fff; }
   .pl-hist-row.flash { animation: none; background: var(--accent-soft); }
   .pl-hist-prompt.open { animation: none; }
   .pl-more-caret { transition: none; }
-  .pl-sum-caret { transition: none; }
+  .pl-bar-caret { transition: none; }
+  .pl-pop { animation: none; }
   .pl-fan-card { animation: none; transition: none; }
   .pl-fan:hover .pl-fan-card { --spread: 1; }
 }
@@ -1329,8 +1399,6 @@ mark.hl.on::before { color: #fff; }
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
 }
 .pl-shell.wide .mrow > .mfield { flex: none !important; min-width: 0; }
-/* 两列网格里宽高刚好占满一行，模板再挤进去只会剩半行：让它独占一行铺满 */
-.pl-shell.wide .mrow > .pl-f-wf { grid-column: 1 / -1; }
 /* 右栏的图按可用高度放大，别被单栏那套 300px 卡住 */
 .pl-shell.wide .pl-last-img { max-height: min(52vh, 460px); }
 .pl-shell.wide .pl-skel { max-width: min(100%, calc(52vh * var(--pl-ratio, 1.7778))); }
@@ -1490,8 +1558,10 @@ mark.hl.on::before { color: #fff; }
   /* 搜索弹框占满一屏时，结果区直接吃掉剩余高度 */
   .search-results { max-height: calc(100dvh - 232px); }
   .mrow { flex-direction: column; gap: 10px; }
-  /* 竖排时 flex-basis 会变成高度：参数行一律按内容高，别撑出空白 */
-  .pl-more .mrow > .mfield { flex: 0 0 auto; }
+  /* 参数浮层在手机上贴边铺满，别让人在窄缝里找输入框 */
+  .pl-pop { width: calc(100vw - 20px); }
+  .pl-wf-item { padding: 9px 10px; }
+  .pl-pop-x { width: 30px; height: 30px; font-size: 19px; }
   /* 手机上名称列收窄，值那列才有地方打字 */
   .hdr-row .hdr-k { flex: 0 0 118px; }
 

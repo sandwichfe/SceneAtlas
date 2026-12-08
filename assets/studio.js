@@ -41,24 +41,37 @@ function mount(root) {
           <i style="width:${iw.toFixed(1)}px;height:${ih.toFixed(1)}px"></i><span>${k}</span></button>`;
       }).join('')}</div>
 
-      <button id="plSummary" class="pl-summary" aria-expanded="false" aria-controls="plMore" title="展开分辨率 / 数量 / 工作流">
-        <span id="plSummaryText"></span>
-        <span class="pl-sum-toggle"><span class="pl-sum-label">展开参数</span><span class="pl-sum-caret" aria-hidden="true">▾</span></span>
-      </button>
+      <!-- 参数条：左边一行摘要只管展示，右边两颗胶囊各干一件事——
+           模板就地切换（不跳页、不开弹窗），其余参数点「参数」往上弹一层浮层。 -->
+      <div class="pl-bar">
+        <span id="plSummaryText" class="pl-bar-sum"></span>
+        <button id="plWfBtn" class="pl-bar-btn pl-wf-btn" aria-haspopup="listbox" aria-expanded="false" title="切换工作流模板">
+          <span id="plWfName" class="pl-wf-name">跟随设置</span>
+          <span class="pl-bar-caret" aria-hidden="true">▾</span>
+        </button>
+        <button id="plTune" class="pl-bar-btn pl-tune-btn" aria-expanded="false" aria-controls="plMore" title="调整分辨率 / 数量 / 宽高">
+          <span class="pl-tune-ico" aria-hidden="true">⚙</span><span>参数</span>
+        </button>
+      </div>
 
-      <div id="plMore" class="pl-more hidden">
-        <div class="mrow">
+      <!-- 模板菜单：锚在按钮上方弹出，宽度跟着参数条走（data-fit），点哪项就地换哪套 -->
+      <div id="plWfMenu" class="pl-pop pl-wf-pop hidden" data-fit="bar" role="listbox" aria-label="工作流模板"></div>
+
+      <!-- 参数浮层：往上弹，不进文档流，改完点外面 / 完成就收 -->
+      <div id="plMore" class="pl-pop pl-tune-pop hidden" role="dialog" aria-label="出图参数">
+        <div class="pl-pop-head"><b>出图参数</b>
+          <button class="pl-pop-x" data-pop-close aria-label="关闭">×</button></div>
+        <div class="pl-pop-row">
           <div class="mfield"><label>分辨率 · 按总像素算</label>
             <div class="chip-picker" id="plTier"><button class="chip" data-edge="1024">1K</button><button class="chip" data-edge="2048">2K</button><button class="chip" data-edge="4096">4K</button></div>
           </div>
-          <div class="mfield pl-f-count"><label>一次出几张</label>
+          <div class="mfield"><label>一次出几张</label>
             <div class="chip-picker" id="plCount"><button class="chip" data-count="1">1</button><button class="chip" data-count="2">2</button><button class="chip" data-count="4">4</button></div>
           </div>
         </div>
-        <div class="mrow">
-          <div class="mfield pl-f-wh"><label>宽</label><input id="plW" type="number" step="64"></div>
-          <div class="mfield pl-f-wh"><label>高</label><input id="plH" type="number" step="64"></div>
-          <div class="mfield pl-f-wf"><label>工作流模板</label><select id="plWf"></select></div>
+        <div class="pl-pop-row">
+          <div class="mfield"><label>宽</label><input id="plW" type="number" step="64"></div>
+          <div class="mfield"><label>高</label><input id="plH" type="number" step="64"></div>
         </div>
         <p class="pl-size-note">宽高按 64 对齐，范围 256–2048；改完自动重算档位。</p>
       </div>
@@ -94,9 +107,13 @@ function mount(root) {
   const queueBar = m.querySelector('#plQueue');        // 出图页顶部：出图中 / 排队中的一条提示
   const histViewBtn = m.querySelector('#plHistView');  // 历史：列表 / 网格切换
   const histTop = m.querySelector('#plHistTop');      // 历史：滚下去以后回到顶部
-  const sumBtn = m.querySelector('#plSummary');        // 参数摘要：点开才露出档位 / 数量 / 模板
-  const sumText = m.querySelector('#plSummaryText');
-  const moreBox = m.querySelector('#plMore');
+  const sumText = m.querySelector('#plSummaryText');   // 参数条左侧摘要：纯展示，不可点
+  const wfBtn = m.querySelector('#plWfBtn');           // 参数条右侧：就地切模板
+  const wfNameEl = m.querySelector('#plWfName');
+  const wfMenu = m.querySelector('#plWfMenu');         // 模板菜单（浮层）
+  const tuneBtn = m.querySelector('#plTune');          // 「参数」按钮：开参数浮层
+  const moreBox = m.querySelector('#plMore');          // 参数浮层：分辨率 / 数量 / 宽高
+  const paramBar = m.querySelector('.pl-bar');         // 参数条：浮层右边齐着它收边
   let histImgs = [];        // 已取到的出图历史：最新出的在前
   let histTotal = 0;        // 后端报的总数，用来判断还有没有下一页
   let histLoading = false;  // 正在取页，挡住滚动 / 按钮的重复请求
@@ -107,31 +124,61 @@ function mount(root) {
   try { plOpts = JSON.parse(localStorage.getItem(PL_KEY) || '{}') || {}; } catch (e) { plOpts = {}; }
   const wIn = m.querySelector('#plW');
   const hIn = m.querySelector('#plH');
-  const wfSel = m.querySelector('#plWf');
+  let plWf = typeof plOpts.wf === 'string' ? plOpts.wf : '';   // '' = 跟随设置里的模板
   // 模板库现取：设置里存 / 删模板时会把 image.workflows 整份换掉，
-  // 抱住旧引用就永远是打开出图台那一刻的快照（新模板不出现、删掉的还留在下拉里）
+  // 抱住旧引用就永远是打开出图台那一刻的快照（新模板不出现、删掉的还留着）
   const wfLibNow = () => (APP.settings.image && APP.settings.image.workflows) || {};
   // 模板库条目：新格式 {workflow, defaults}，早期只存了一段 JSON 字符串
   const wfEntry = name => {
     const e = wfLibNow()[name];
     return typeof e === 'string' ? { workflow: e, defaults: {} } : (e || {});
   };
-  // 下拉选项跟着模板库走：点开下拉 / 键盘切进来时比对一次名称表，变了才重建，
-  // 没变就不动 DOM（正展开的原生下拉被重写会被关掉）
+  // 参数条上的模板胶囊：只显示名字，点了才弹菜单，别把切换藏进设置页
+  function paintWf() {
+    wfNameEl.textContent = plWf || '跟随设置';
+    wfBtn.classList.toggle('is-set', !plWf);   // 跟随设置不是具名模板，样式弱一档
+    wfBtn.title = plWf ? `工作流模板：${plWf} · 点击切换` : '跟随设置里的模板 · 点击切换';
+    paintWfMenu();
+  }
+  // 菜单：一项一行，勾在左边。第一项恒为「跟随设置」，所以永远至少有一个可选项
+  function paintWfMenu() {
+    const names = Object.keys(wfLibNow());
+    const item = (val, label, note, on) =>
+      `<button class="pl-wf-item${on ? ' on' : ''}" data-wf="${esc(val)}" role="option"
+               aria-selected="${on ? 'true' : 'false'}" title="${esc(label)}">
+         <span class="pl-wf-check" aria-hidden="true">✓</span>
+         <span class="pl-wf-txt">${esc(label)}</span>
+         ${note ? `<span class="pl-wf-note">${esc(note)}</span>` : ''}
+       </button>`;
+    wfMenu.innerHTML =
+      item('', '跟随设置', '用设置里的模板', !plWf) +
+      names.map(n => item(n, n, '', n === plWf)).join('');
+    wfMenu.querySelectorAll('[data-wf]').forEach(b => {
+      b.onclick = () => {
+        const next = b.dataset.wf || '';
+        closePop();   // 先收：焦点还给按钮（下面重画菜单会把这一项销毁）
+        if (next === plWf) return;
+        plWf = next;
+        rememberOpts();
+        paintWf();
+        paintSummary();
+        toast(plWf ? `已切到「${plWf}」` : '已切回「设置」里的模板', 'ok');
+      };
+    });
+  }
+  // 模板库变了（设置里增删模板）：名称表比对一次，变了才重画菜单
   let wfSig = null;
-  function syncWfOptions() {
+  function syncWf() {
     const names = Object.keys(wfLibNow());
     const sig = names.join('\u0001');
-    if (sig === wfSig) return false;
+    const dropped = !!plWf && names.indexOf(plWf) < 0;
+    if (dropped) plWf = '';   // 选中的那份被删了：退回「跟随设置」，别停在一个不存在的项上
+    if (sig === wfSig && !dropped) return false;
     wfSig = sig;
-    const keep = wfSel.value || plOpts.wf || '';
-    wfSel.innerHTML = '<option value="">跟随设置</option>' +
-      names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
-    // 选中的那份被删了：退回「跟随设置」，别停在一个已经不存在的项上
-    wfSel.value = names.indexOf(keep) >= 0 ? keep : '';
+    paintWf();
     return true;
   }
-  syncWfOptions();
+  syncWf();
   wIn.value = clampSize(plOpts.width, APP.settings.image.width || 1024);
   hIn.value = clampSize(plOpts.height, APP.settings.image.height || 576);
   const sizePicker = bindSizePicker({
@@ -175,7 +222,7 @@ function mount(root) {
   function rememberOpts() {
     plOpts.width = +wIn.value || 0;
     plOpts.height = +hIn.value || 0;
-    plOpts.wf = wfSel.value;
+    plOpts.wf = plWf;
     plOpts.count = plCount;
     try {
       localStorage.setItem(PL_KEY, JSON.stringify({
@@ -184,11 +231,11 @@ function mount(root) {
     } catch (e) { /* 隐私模式下写不进去，忽略 */ }
   }
   markCount();
-  [wfSel, wIn, hIn].forEach(el => el.addEventListener('change', rememberOpts));
+  [wIn, hIn].forEach(el => el.addEventListener('change', rememberOpts));
 
-  /* ---------- 参数摘要 / 宽高对齐 / 示例词 / 提示词历史 ---------- */
+  /* ---------- 参数条 / 浮层 / 宽高对齐 / 提示词历史 ---------- */
 
-  // 摘要条：不展开也能看清「多少像素、几张、哪套模板」
+  // 摘要只做展示：多少像素、什么比例、几张。模板名归右边那颗胶囊，同一条里不说两遍
   function paintSummary() {
     const w = +wIn.value || 0;
     const h = +hIn.value || 0;
@@ -197,18 +244,107 @@ function mount(root) {
     const r = litRatio();
     if (r) bits.push(r);
     bits.push(`${plCount} 张`);
-    bits.push(wfSel.value || '跟随设置');
     sumText.textContent = bits.join(' · ');
+    sumText.title = `当前参数：${bits.join(' · ')}`;
   }
-  const sumLabel = sumBtn.querySelector('.pl-sum-label');
-  sumBtn.onclick = () => {
-    const open = moreBox.classList.contains('hidden');
-    moreBox.classList.toggle('hidden', !open);
-    sumBtn.classList.toggle('open', open);
-    sumBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    sumLabel.textContent = open ? '收起参数' : '展开参数';
-    sumBtn.title = open ? '收起分辨率 / 数量 / 工作流' : '展开分辨率 / 数量 / 工作流';
-    if (open) revealGrown(moreBox, 0);   // 展开出来的参数就在按钮下面，别让人再往下找
+
+  /* 浮层（模板菜单 / 参数）都贴着自己的按钮：默认往上弹——下面就是「出图」和结果，
+     往上才不挡正在写的提示词；上方空间不够就自动翻到按钮下方，左右夹进视口。
+     浮层本身 position:fixed，不进文档流，开合不会把下面的东西顶来顶去。 */
+  let pop = null;   // 当前开着的浮层 { node, anchor, ref }
+  let popRaf = 0;   // 跟随按钮的帧循环句柄
+  let popKey = '';  // 上次摆放时锚点 / 高度：只有变了才重摆，别每帧都碰 DOM
+  // 锚点（按钮，定上下的位置）+ 参照（参数条，定右边对齐）+ 自身高度
+  function popSig(node, anchor, ref) {
+    const r = anchor.getBoundingClientRect();
+    const f = ref ? ref.getBoundingClientRect() : r;
+    return [Math.round(r.left), Math.round(r.top), Math.round(r.width),
+      Math.round(f.right), Math.round(node.getBoundingClientRect().height)].join(',');
+  }
+  function placePop(node, anchor, ref) {
+    // 显示 → 立刻量 → 立刻摆：同一轮任务里做完，浏览器还没机会画，不会闪
+    node.classList.remove('hidden');
+    const r = anchor.getBoundingClientRect();
+    const f = ref ? ref.getBoundingClientRect() : r;
+    // 菜单这类「能多宽就多宽」的浮层：跟参数条一样宽，上限 520（再长就看不清了）
+    if (node.dataset.fit === 'bar') {
+      node.style.width = `${Math.round(Math.max(240, Math.min(520, f.width)))}px`;
+    }
+    const box = node.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    const vh = window.innerHeight;
+    const gap = 10;
+    let down = false;
+    let top = r.top - box.height - gap;
+    if (top < 8) {
+      if (r.bottom + gap + box.height <= vh - 8) { top = r.bottom + gap; down = true; }
+      else top = 8;                                  // 两头都放不下：贴顶，先保住内容
+    }
+    top = Math.max(8, Math.min(top, vh - box.height - 8));
+    // 右边齐着参数条的右缘（不是按钮）：两颗胶囊不在条尾也能和整条对齐
+    let left = f.right - box.width;
+    left = Math.max(10, Math.min(left, vw - box.width - 10));
+    node.style.top = `${Math.round(top)}px`;
+    node.style.left = `${Math.round(left)}px`;
+    node.classList.toggle('down', down);
+    // 小箭头跟着指回按钮中心：左右被夹过也不会指歪
+    const ax = Math.max(20, Math.min(box.width - 20, r.left + r.width / 2 - left));
+    node.style.setProperty('--arrow-x', `${Math.round(ax)}px`);
+    popKey = popSig(node, anchor, ref);
+  }
+  // 按钮可能被别的东西挤动（队列条出现、窗口缩放、容器滚动）：
+  // 开着的时候每帧比一次位置，变了就重摆，浮层不会和按钮脱开
+  function followPop() {
+    if (!pop) { popRaf = 0; return; }
+    if (popSig(pop.node, pop.anchor, pop.ref) !== popKey) placePop(pop.node, pop.anchor, pop.ref);
+    popRaf = requestAnimationFrame(followPop);
+  }
+  function closePop() {
+    if (!pop) return;
+    const p = pop;
+    pop = null;
+    if (popRaf) { cancelAnimationFrame(popRaf); popRaf = 0; }
+    // 焦点还在浮层里就先还给按钮：别让 Tab 从一个已经被藏起来的元素继续往下走
+    if (p.node.contains(document.activeElement)) p.anchor.focus();
+    p.node.classList.add('hidden');
+    p.anchor.setAttribute('aria-expanded', 'false');
+    p.anchor.classList.remove('open');
+  }
+  function openPop(node, anchor, ref) {
+    if (pop && pop.node === node) { closePop(); return; }   // 同一个按钮再点 = 收起
+    closePop();
+    pop = { node, anchor, ref };
+    anchor.setAttribute('aria-expanded', 'true');
+    anchor.classList.add('open');
+    placePop(node, anchor, ref);
+    if (!popRaf) popRaf = requestAnimationFrame(followPop);
+    // 模板菜单：把焦点落到当前那项，键盘用户 Tab 进来就在正确的位置
+    if (node === wfMenu) {
+      const cur = node.querySelector('.pl-wf-item.on') || node.querySelector('.pl-wf-item');
+      if (cur) cur.focus({ preventScroll: true });
+    }
+  }
+  // 点外面 / Esc 就收
+  document.addEventListener('pointerdown', e => {
+    if (!pop) return;
+    if (pop.node.contains(e.target) || pop.anchor.contains(e.target)) return;
+    const p = pop;
+    // 晚一拍再收：先让浮层里的输入框走完 blur / change（宽高对齐、写回本地都在那一步），
+    // 但期间如果又开了别的浮层（两颗按钮互切），这条就作废，别把它顺手关掉
+    setTimeout(() => { if (pop === p) closePop(); }, 0);
+  }, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && pop) closePop(); });
+
+  moreBox.querySelectorAll('[data-pop-close]').forEach(b => { b.onclick = closePop; });
+  tuneBtn.onclick = () => {
+    // 打开前按当前宽高重算档位 / 比例 chip：手填过 5000 之类的值也要亮对
+    if (!pop || pop.node !== moreBox) sizePicker.mark();
+    openPop(moreBox, tuneBtn, paramBar);
+  };
+  wfBtn.onclick = () => {
+    if (pop && pop.node === wfMenu) { closePop(); return; }
+    syncWf();   // 设置里可能刚增删过模板，开菜单前对齐一次
+    openPop(wfMenu, wfBtn, paramBar);
   };
 
   // 宽高失焦就对齐到 64 并钳进范围：别等点「出图」才悄悄把 5000 改成 2048
@@ -220,17 +356,14 @@ function mount(root) {
     paintSummary();
   }));
   [wIn, hIn].forEach(el => el.addEventListener('input', paintSummary));
-  wfSel.addEventListener('change', paintSummary);
   // chip 的 onclick 挂在按钮上，冒泡到容器时值已经改好了
   ['#plTier', '#plRatio', '#plCount'].forEach(sel =>
     m.querySelector(sel).addEventListener('click', paintSummary));
   paintSummary();
 
-  // 设置里刚增删的模板：点开下拉时刷一次，键盘 Tab 进来也刷；
-  // 独立页切回来时由 SaStudio.refreshSettings() 再刷一次，改完模板立刻能看到
-  const refreshWf = () => { if (syncWfOptions()) paintSummary(); };
-  wfSel.addEventListener('pointerdown', refreshWf);
-  wfSel.addEventListener('focus', refreshWf);
+  // 设置里刚增删的模板：开菜单前刷一次；独立页切回来时由 SaStudio.refreshSettings() 再刷，
+  // 改完模板回到这里，胶囊上的名字立刻跟着对
+  const refreshWf = () => { if (syncWf()) paintSummary(); };
   syncWfFn = refreshWf;
 
   // 提示词历史：↑ 调出上一条，再按继续往前翻，↓ 往回收；只存最近 20 条
@@ -269,6 +402,7 @@ function mount(root) {
   // 分页切换：只切显示，两页的元素一直都在
   const plTabs = m.querySelector('#plTabs');
   function switchTab(name) {
+    closePop();   // 换页了，浮层还悬在那儿只会挡住新内容
     plTabs.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
     m.querySelectorAll('.set-pane').forEach(p => p.classList.toggle('on', p.dataset.pane === name));
     // 历史页藏起来时量不到行高，切回来再补一次「展开」按钮；顺带把首屏铺满
@@ -1294,10 +1428,11 @@ function mount(root) {
     if (p.height) hIn.value = clampSize(p.height, 576);
     sizePicker.mark();
     // 没有模板名就沿用当前选中的，不要因为点一下就跳回默认模板
-    if (p.workflowName && wfLibNow()[p.workflowName]) wfSel.value = p.workflowName;
+    if (p.workflowName && wfLibNow()[p.workflowName]) plWf = p.workflowName;
     plCount = 1;
     markCount();
     rememberOpts();
+    paintWf();
     paintSummary();
     closeModal();
     switchTab('make');
@@ -1396,7 +1531,7 @@ function mount(root) {
     sizePicker.mark();
     rememberOpts();
     paintSummary();
-    const picked = wfEntry(wfSel.value);
+    const picked = wfEntry(plWf);
     const dft = picked.defaults || {};
     const opts = {
       width: +wIn.value,
@@ -1409,7 +1544,7 @@ function mount(root) {
       sampler: dft.sampler || '',
       scheduler: dft.scheduler || '',
       // 只用于历史回看：当时选的模板名与画面比例（出图本身不读这两项）
-      wfName: wfSel.value || '',
+      wfName: plWf,
       ratio: litRatio(),
     };
     if (!await submitTask(p, opts, genBtn)) return;   // 提交失败：提示词留着，别清
@@ -1458,7 +1593,7 @@ function mount(root) {
       .catch(() => { /* 取不到就留上一批，下次进来再试 */ });
     promptBox.focus();   // 进来就能直接写提示词
   };
-  pauseFn = () => { studioActive = false; stopPendTimer(); };
+  pauseFn = () => { studioActive = false; stopPendTimer(); closePop(); };
 }
 
   return {
