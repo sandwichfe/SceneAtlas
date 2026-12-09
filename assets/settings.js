@@ -28,6 +28,18 @@ function bindHdrRows(box) {
 
 function openSettings() {
   const s = APP.settings;
+  // 出图参数（尺寸 / 采样 / 负向词 / 请求头）不再摊在页面上，页里只显示一行摘要，
+  // 编辑走弹框。这里存弹框里改的临时值，点底部「保存」才写进 settings.json。
+  const imgParams = {
+    width: s.image.width || 1024,
+    height: s.image.height || 576,
+    steps: s.image.steps || 28,
+    cfg: s.image.cfg || 7,
+    sampler: s.image.sampler || '',
+    scheduler: s.image.scheduler || '',
+    negative: s.image.negative || '',
+    comfyHeaders: JSON.parse(JSON.stringify(s.image.comfyHeaders || {})),
+  };
   // 提示词字段与输入框 id 的对照表：保存和「恢复默认」共用
   const PROMPT_FIELDS = {
     charSys: '#setPCharSys', charUser: '#setPCharUser',
@@ -82,7 +94,7 @@ function openSettings() {
       <div class="mfield"><label>中文风格词 · 留空则沿用左边那份</label>
         <textarea id="setStyleZh" rows="2">${esc(s.styleZh || '')}</textarea></div>
     </div>
-    <div class="note">换画风会把上面两段词整份换掉，并连带「ComfyUI 出图」页的负向提示词（写实压卡通、动漫压照片质感）；两种画风各存一份，来回切不丢改动，选完点「保存」生效。<br>作品类型（古装 / 现代 / 民国…）是每本书自己的设定，不在这里：「作品库 → 当前作品 · 类型」点「分析正文」自动判断，也能手填。</div>
+    <div class="note">换画风会把上面两段词整份换掉，并连带「ComfyUI 出图 → 出图参数」里的负向提示词（写实压卡通、动漫压照片质感）；两种画风各存一份，来回切不丢改动，选完点「保存」生效。<br>作品类型（古装 / 现代 / 民国…）是每本书自己的设定，不在这里：「作品库 → 当前作品 · 类型」点「分析正文」自动判断，也能手填。</div>
 
     <div class="sect-title sect-row"><span>抽取提示词 · 发给模型的原话</span>
       <button class="mini-btn" id="btnPromptReset">恢复默认</button></div>
@@ -122,41 +134,22 @@ function openSettings() {
     <div class="mrow">
       <div class="mfield"><label>ComfyUI 地址</label><input id="setComfy" value="${esc(s.image.comfyUrl)}"></div>
     </div>
-    <div class="mfield">
-      <label>自定义请求头 · ComfyUI 前面挂了认证（Basic Auth 等）时填，所有出图请求都会带上</label>
-      <div class="hdr-list" id="setComfyHdrs">${hdrRowsHtml(s.image.comfyHeaders)}</div>
-      <button class="mini-btn" id="btnAddComfyHdr" style="align-self:flex-start;">+ 添加请求头</button>
-    </div>
-    <div class="note">出图请求由后端代发，不再需要给 ComfyUI 加 CORS 参数，正常启动即可。点「测试连接」会把 ComfyUI 里所有模型（checkpoints / diffusion_models / text_encoders / vae）拉成下拉，按目录分组标注。</div>
     <div class="mrow">
       <div class="mfield"><label>Checkpoint / UNET</label><input id="setCkpt" value="${esc(s.image.ckpt)}" list="ckptList" placeholder="sd_xl_base_1.0.safetensors"><datalist id="ckptList"></datalist></div>
       <div class="mfield" style="flex:0 0 118px;"><label>&nbsp;</label><button class="btn sm" id="btnPingComfy" style="white-space:nowrap;">测试连接</button></div>
     </div>
-    <div class="note" id="ckptNote"></div>
+    <div class="note hidden" id="ckptNote"></div>
     <div class="note warn" id="comfyWarn" style="display:none;"></div>
-    <div class="mrow">
-      <div class="mfield" style="flex:0 0 178px;"><label>尺寸档位 · 按总像素算</label>
-        <div class="chip-picker" id="setTier"><button class="chip" data-edge="1024">1K</button><button class="chip" data-edge="2048">2K</button><button class="chip" data-edge="4096">4K</button></div>
-      </div>
-      <div class="mfield"><label>画面比例 · 点一下按档位换算宽高</label>
-        <div class="chip-picker" id="setRatio"><button class="chip" data-ratio="1:1">1:1</button><button class="chip" data-ratio="4:3">4:3</button><button class="chip" data-ratio="3:4">3:4</button><button class="chip" data-ratio="16:9">16:9</button><button class="chip" data-ratio="9:16">9:16</button><button class="chip" data-ratio="3:2">3:2</button><button class="chip" data-ratio="2:3">2:3</button><button class="chip" data-ratio="21:9">21:9</button></div>
-      </div>
+    <!-- 参数条：一行摘要 + 两颗弹框入口。档位 / 比例 / 宽高 / 采样 / 负向词 / 请求头
+         全收进弹框，页面上只留一眼能看懂的当前值，别让这几组输入框占掉半屏 -->
+    <div class="set-bar">
+      <span class="set-bar-sum" id="setParamSum"></span>
+      <button class="btn sm ghost" id="btnImgParams">出图参数</button>
+      <button class="btn sm ghost" id="btnImgHdrs">请求头</button>
     </div>
-    <div class="note">档位按总像素算：1K≈1MP、2K≈2MP、4K≈4MP；基准用 SDXL 常用桶（Flux / Krea 同为 1MP 训练桶，可直接用）。边长一律对齐 64 的倍数，否则 SD / SDXL / Flux 易出构图异常、边缘重复。4K 本地直出显存和耗时都吃紧，更适合当「放大目标」，实际生成建议 1K / 2K；9:16、21:9 这类极端比例构图不稳，先出一张试再批量。</div>
-    <div class="mrow">
-      <div class="mfield"><label>宽</label><input id="setW" type="number" value="${s.image.width}"></div>
-      <div class="mfield"><label>高</label><input id="setH" type="number" value="${s.image.height}"></div>
-      <div class="mfield"><label>步数</label><input id="setSteps" type="number" value="${s.image.steps}"></div>
-      <div class="mfield"><label>CFG</label><input id="setCfg" type="number" step="0.5" value="${s.image.cfg}"></div>
-    </div>
-    <div class="mrow">
-      <div class="mfield"><label>采样器</label><input id="setSampler" value="${esc(s.image.sampler)}"></div>
-      <div class="mfield"><label>调度器</label><input id="setScheduler" value="${esc(s.image.scheduler)}"></div>
-    </div>
-    <div class="mfield"><label>负向提示词</label><textarea id="setNeg" rows="2">${esc(s.image.negative)}</textarea></div>
 
     <div class="sect-title">模板库 · 从 ComfyUI 同步工作流</div>
-    <div class="note">点「同步工作流」读 ComfyUI 里保存的工作流（画布格式也行，后端会当场转成 API 格式），列表<b>按名字前缀分组</b>摊在弹框里，点每行右边的 <b>+</b> 就存进模板库——名字用工作流文件名，<b>点完即存盘</b>。每份模板会把工作流自带的 checkpoint / 步数 / CFG / 采样器一起存下来，「自定义出图」选它出图时按这些来，只有宽高仍用那边的档位 / 比例。<br>点「管理模板」同样是分组列表：<b>载入</b> 立刻覆盖当前生效的模板并写盘（不用再点底部的「保存」），<b>编辑</b> 改内容，<b>−</b> 把这份从库里删掉。</div>
+    <div class="note">点「同步工作流」读 ComfyUI 里保存的工作流（画布格式也行，后端会当场转成 API 格式），模板会把工作流自带的 checkpoint / 步数 / CFG / 采样器保存转换，。<br>点「管理模板」同样是分组列表：<b>载入</b> 立刻覆盖当前生效的模板并写盘（不用再点底部的「保存」），<b>编辑</b> 改内容，<b>−</b> 把这份从库里删掉。</div>
     <div class="mrow">
       <div class="mfield"><label>ComfyUI 里保存的工作流</label><button type="button" class="pick-box" id="wfPickBox"><span id="wfPickName" class="muted">未选择 · 点「同步工作流」</span><i class="pick-caret">▾</i></button></div>
       <div class="mfield" style="flex:0 0 118px;"><label>&nbsp;</label><button class="btn sm" id="btnWfSync" style="white-space:nowrap;">同步工作流</button></div>
@@ -203,15 +196,16 @@ function openSettings() {
       s.styleZh = m.querySelector('#setStyleZh').value.trim();
       s.image.provider = m.querySelector('#setProv').value;
       s.image.comfyUrl = m.querySelector('#setComfy').value.trim();
-      s.image.comfyHeaders = readHdrRows(m.querySelector('#setComfyHdrs'));
+      // 这些值都在「出图参数 / 请求头」弹框里改，弹框关掉也留在 imgParams 里
+      s.image.comfyHeaders = imgParams.comfyHeaders;
       s.image.ckpt = m.querySelector('#setCkpt').value.trim();
-      s.image.width = +m.querySelector('#setW').value || 1024;
-      s.image.height = +m.querySelector('#setH').value || 576;
-      s.image.steps = +m.querySelector('#setSteps').value || 28;
-      s.image.cfg = +m.querySelector('#setCfg').value || 7;
-      s.image.sampler = m.querySelector('#setSampler').value.trim();
-      s.image.scheduler = m.querySelector('#setScheduler').value.trim();
-      s.image.negative = m.querySelector('#setNeg').value;
+      s.image.width = imgParams.width || 1024;
+      s.image.height = imgParams.height || 576;
+      s.image.steps = imgParams.steps || 28;
+      s.image.cfg = imgParams.cfg || 7;
+      s.image.sampler = imgParams.sampler.trim();
+      s.image.scheduler = imgParams.scheduler.trim();
+      s.image.negative = imgParams.negative;
       // 画风：把表单里的三段词存回当前画风，再整体下发；后端保存时会按 stylePreset 重算生效值
       s.stylePreset = m.querySelector('#setStylePreset').value;
       stylePresets[s.stylePreset] = { style: s.style, styleZh: s.styleZh, negative: s.image.negative };
@@ -264,20 +258,20 @@ function openSettings() {
   const styleBoxes = {
     style: m.querySelector('#setStyle'),
     styleZh: m.querySelector('#setStyleZh'),
-    negative: m.querySelector('#setNeg'),
   };
   let curPreset = presetSel.value;
+  // 负向提示词在「出图参数」弹框里，切画风时直接换 imgParams 里那份
   const fillStylePreset = p => {
     styleBoxes.style.value = p.style || '';
     styleBoxes.styleZh.value = p.styleZh || '';
-    styleBoxes.negative.value = p.negative || '';
+    imgParams.negative = p.negative || '';
   };
   presetSel.onchange = () => {
     // 先把手上的编辑存回旧画风，避免切过去再切回来时被默认值盖掉
     stylePresets[curPreset] = {
       style: styleBoxes.style.value,
       styleZh: styleBoxes.styleZh.value,
-      negative: styleBoxes.negative.value,
+      negative: imgParams.negative,
     };
     curPreset = presetSel.value;
     fillStylePreset(stylePresets[curPreset]);
@@ -291,13 +285,109 @@ function openSettings() {
     if (tab) tab.click();
   };
 
-  // 尺寸档位 / 画面比例：算法见 bindSizePicker（设置页和「自定义出图」共用一套）
-  bindSizePicker({
-    tierBox: m.querySelector('#setTier'),
-    ratioBox: m.querySelector('#setRatio'),
-    wIn: m.querySelector('#setW'),
-    hIn: m.querySelector('#setH'),
-  });
+  // 参数条摘要：页面只显示当前值，改参数点「出图参数」/「请求头」开弹框
+  const paramSum = m.querySelector('#setParamSum');
+  function refreshParamSum() {
+    const bits = [`${imgParams.width} × ${imgParams.height}`];
+    bits.push(`${imgParams.steps} 步`);
+    bits.push(`CFG ${imgParams.cfg}`);
+    if (imgParams.sampler) {
+      bits.push(imgParams.scheduler ? `${imgParams.sampler} / ${imgParams.scheduler}` : imgParams.sampler);
+    }
+    const hdrN = Object.keys(imgParams.comfyHeaders).length;
+    if (hdrN) bits.push(`${hdrN} 条请求头`);
+    paramSum.textContent = bits.join(' · ');
+    paramSum.title = `当前出图参数：${bits.join(' · ')}（点「出图参数」修改）`;
+  }
+  refreshParamSum();
+
+  // 出图参数弹框：档位 / 比例 / 宽高 / 采样参数 / 负向提示词。
+  // 输入即时写回 imgParams（关掉弹框也不丢），仍要点底部「保存」才落盘。
+  const TIER_CHIPS = `<button class="chip" data-edge="1024">1K</button><button class="chip" data-edge="2048">2K</button><button class="chip" data-edge="4096">4K</button>`;
+  const RATIO_CHIPS = SIZE_RATIOS.map(k => `<button class="chip" data-ratio="${k}">${k}</button>`).join('');
+  function openParamModal() {
+    const box = openModal('出图参数', `
+      <div class="mrow">
+        <div class="mfield" style="flex:0 0 178px;"><label>尺寸档位 · 按总像素算</label>
+          <div class="chip-picker" id="ipTier">${TIER_CHIPS}</div>
+        </div>
+        <div class="mfield"><label>画面比例 · 点一下按档位换算宽高</label>
+          <div class="chip-picker" id="ipRatio">${RATIO_CHIPS}</div>
+        </div>
+      </div>
+      <div class="mrow">
+        <div class="mfield"><label>宽</label><input id="ipW" type="number" step="64" value="${imgParams.width}"></div>
+        <div class="mfield"><label>高</label><input id="ipH" type="number" step="64" value="${imgParams.height}"></div>
+        <div class="mfield"><label>步数</label><input id="ipSteps" type="number" value="${imgParams.steps}"></div>
+        <div class="mfield"><label>CFG</label><input id="ipCfg" type="number" step="0.5" value="${imgParams.cfg}"></div>
+      </div>
+      <div class="mrow">
+        <div class="mfield"><label>采样器</label><input id="ipSampler" value="${esc(imgParams.sampler)}"></div>
+        <div class="mfield"><label>调度器</label><input id="ipScheduler" value="${esc(imgParams.scheduler)}"></div>
+      </div>
+      <div class="mfield"><label>负向提示词 · 随画风预设各存一份</label><textarea id="ipNeg" rows="3">${esc(imgParams.negative)}</textarea></div>
+      <div class="note">档位按总像素算：1K≈1MP、2K≈2MP、4K≈4MP；基准用 SDXL 常用桶（Flux / Krea 同为 1MP 训练桶，可直接用）。边长一律对齐 64 的倍数，否则 SD / SDXL / Flux 易出构图异常、边缘重复。4K 本地直出显存和耗时都吃紧，更适合当「放大目标」，实际生成建议 1K / 2K；9:16、21:9 这类极端比例构图不稳，先出一张试再批量。</div>
+    `, [{ text: '完成', primary: true, act: closeModal }]);
+
+    const wIn = box.querySelector('#ipW');
+    const hIn = box.querySelector('#ipH');
+    const stepsIn = box.querySelector('#ipSteps');
+    const cfgIn = box.querySelector('#ipCfg');
+    const samplerIn = box.querySelector('#ipSampler');
+    const schedulerIn = box.querySelector('#ipScheduler');
+    const negIn = box.querySelector('#ipNeg');
+    // 数字框留空时保留原值：别在打字中途把 1024 变成 0
+    const numOr = (v, old) => (+v > 0 ? +v : old);
+    function syncParams() {
+      imgParams.width = numOr(wIn.value, imgParams.width);
+      imgParams.height = numOr(hIn.value, imgParams.height);
+      imgParams.steps = numOr(stepsIn.value, imgParams.steps);
+      imgParams.cfg = numOr(cfgIn.value, imgParams.cfg);
+      imgParams.sampler = samplerIn.value.trim();
+      imgParams.scheduler = schedulerIn.value.trim();
+      imgParams.negative = negIn.value;
+      refreshParamSum();
+    }
+    // 档位 / 比例联动和设置页原来那套是同一个 bindSizePicker
+    bindSizePicker({
+      tierBox: box.querySelector('#ipTier'),
+      ratioBox: box.querySelector('#ipRatio'),
+      wIn, hIn,
+    });
+    [wIn, hIn, stepsIn, cfgIn, samplerIn, schedulerIn, negIn]
+      .forEach(el => el.addEventListener('input', syncParams));
+    // 点档位 / 比例时宽高由 chip 自己算（不触发 input），冒泡到这里再收一次值
+    ['#ipTier', '#ipRatio'].forEach(sel => box.querySelector(sel)
+      .addEventListener('click', syncParams));
+    // 宽高失焦对齐 64 的倍数；只对齐不封顶，4K 档本来就会超过 2048
+    [wIn, hIn].forEach(el => el.addEventListener('blur', () => {
+      const v = snap64(+el.value || (el === wIn ? imgParams.width : imgParams.height));
+      if (String(v) !== el.value) el.value = v;
+      syncParams();
+    }));
+  }
+
+  // 自定义请求头弹框：一行一个「名称 / 值」，改完即时写回 imgParams
+  function openHdrModal() {
+    const box = openModal('自定义请求头', `
+      <div class="note">ComfyUI 前面挂了认证（Basic Auth 等）时填，所有出图请求都会带上。左边写名称、右边写值；名称留空的那行会被忽略。</div>
+      <div class="hdr-list" id="ipHdrs">${hdrRowsHtml(imgParams.comfyHeaders)}</div>
+      <button class="mini-btn" id="ipAddHdr" style="align-self:flex-start;">+ 添加请求头</button>
+    `, [{ text: '完成', primary: true, act: closeModal }]);
+    const hdrBox = box.querySelector('#ipHdrs');
+    const sync = () => { imgParams.comfyHeaders = readHdrRows(hdrBox); refreshParamSum(); };
+    bindHdrRows(hdrBox);
+    hdrBox.addEventListener('input', sync);
+    hdrBox.addEventListener('click', sync);   // 删掉一行也要跟着更新摘要里的条数
+    box.querySelector('#ipAddHdr').onclick = () => {
+      hdrBox.insertAdjacentHTML('beforeend', hdrRowHtml('', ''));
+      bindHdrRows(hdrBox);
+      const row = hdrBox.lastElementChild;
+      if (row) row.querySelector('.hdr-k').focus();
+    };
+  }
+  m.querySelector('#btnImgParams').onclick = openParamModal;
+  m.querySelector('#btnImgHdrs').onclick = openHdrModal;
 
   // 出图后端自检：选了 ComfyUI 但没配全时，后端会静默回退到另一套，
   // 这里提前把原因写在 ComfyUI 页上，免得用户以为切换已经生效（判定与后端 pick_image_backend 对齐）
@@ -343,16 +433,6 @@ function openSettings() {
     el.addEventListener('change', updateComfyWarn);
   });
   updateComfyWarn();
-
-  // 自定义请求头：新增 / 删除只动 DOM，保存或测试时再统一读取
-  const hdrBox = m.querySelector('#setComfyHdrs');
-  bindHdrRows(hdrBox);
-  m.querySelector('#btnAddComfyHdr').onclick = () => {
-    hdrBox.insertAdjacentHTML('beforeend', hdrRowHtml('', ''));
-    bindHdrRows(hdrBox);
-    const row = hdrBox.lastElementChild;
-    if (row) row.querySelector('.hdr-k').focus();
-  };
 
 
   // 提示词折叠组：和内置默认比一比，改过的组在标题上挂「已改」，
@@ -465,7 +545,7 @@ function openSettings() {
     btn.textContent = '连接中…';
     try {
       const url = m.querySelector('#setComfy').value.trim();
-      const res = await API.comfyPing(url, readHdrRows(hdrBox));
+      const res = await API.comfyPing(url, imgParams.comfyHeaders);
       if (!res.ok) throw new Error(res.error || '连接失败');
       // 服务端按目录分组返回，这里合成一个下拉，选项上标出所属目录
       const groups = res.groups || {};
@@ -477,6 +557,7 @@ function openSettings() {
         .map(n => `<option value="${esc(n)}" label="${label[k]} · ${esc(n)}">`).join('')).join('');
       const counts = order.map(k => `${label[k]} ${(groups[k] || []).length}`).join(' · ');
       m.querySelector('#ckptNote').textContent = counts + (res.note ? '。' + res.note : '');
+      m.querySelector('#ckptNote').classList.remove('hidden');
       const box = m.querySelector('#setCkpt');
       const cps = groups.checkpoints || [];
       if (!box.value && cps.length) box.value = cps[0];
@@ -609,7 +690,7 @@ function openSettings() {
       btn.textContent = '…';
       try {
         const url = m.querySelector('#setComfy').value.trim();
-        const res = await API.comfyPullWorkflow({ url, path, headers: readHdrRows(hdrBox) });
+        const res = await API.comfyPullWorkflow({ url, path, headers: imgParams.comfyHeaders });
         // 模板不只存图结构：把工作流自带的模型 / 采样参数一起存下来，
         // 否则出图时这些占位符仍按全局设置填，画风还是全局那套
         const d = res.defaults || {};
@@ -651,7 +732,7 @@ function openSettings() {
       btn.textContent = '读取中…';
       try {
         const url = m.querySelector('#setComfy').value.trim();
-        const res = await API.comfyWorkflows(url, readHdrRows(hdrBox));
+        const res = await API.comfyWorkflows(url, imgParams.comfyHeaders);
         if (!res.ok) throw new Error(res.error || '读取失败');
         comfyWfs = res.items || [];
         paint();
@@ -696,19 +777,20 @@ function openSettings() {
     const d = entry.defaults || {};
     const applied = [];
     [
-      ['#setCkpt', 'ckpt', '模型', String],
-      ['#setSteps', 'steps', '步数', Number],
-      ['#setCfg', 'cfg', 'CFG', Number],
-      ['#setSampler', 'sampler', '采样器', String],
-      ['#setScheduler', 'scheduler', '调度器', String],
-    ].forEach(([sel, key, label, cast]) => {
+      ['ckpt', '模型', String],
+      ['steps', '步数', Number],
+      ['cfg', 'CFG', Number],
+      ['sampler', '采样器', String],
+      ['scheduler', '调度器', String],
+    ].forEach(([key, label, cast]) => {
       const v = d[key];
       if (v === undefined || v === null || v === '') return;
-      const field = m.querySelector(sel);
-      if (field) field.value = v;
+      if (key === 'ckpt') m.querySelector('#setCkpt').value = v;
+      else imgParams[key] = cast(v);   // 采样参数在「出图参数」弹框里，改内存值再刷摘要
       s.image[key] = cast(v);
       applied.push(`${label} ${v}`);
     });
+    refreshParamSum();
     wfArea.value = wfText;
     s.image.workflow = wfText;
     s.image.workflows = wfLib;
