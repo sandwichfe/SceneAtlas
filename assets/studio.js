@@ -1366,25 +1366,33 @@ function mount(root) {
       confirmModal('删除出图',
         n > 1 ? `删除这一批 ${n} 张？` : '删除这张图？',
         n > 1 ? `删除这 ${n} 张` : '删除',
-        () => removeImages(g), true);
+        () => removeImages(g, row), true);   // 把行一起带过去，删的时候只摘这一行
     };
   }
 
   /* 删除先只从列表摘掉，3 秒后才真删——这段时间点「撤销」还能捡回来。
      后端删的是记录和文件，发出去就找不回，所以把「后悔」放在前面。
-     代价：3 秒内关掉页面这次删除不会生效（图还在），宁可当成「没删成」也别删错。 */
-  function removeImages(g) {
+     代价：3 秒内关掉页面这次删除不会生效（图还在），宁可当成「没删成」也别删错。
+     只摘对应那一行，不整表重画：重画会让所有缩略图重新请求 / 解码（后端缩略图是 no-store），
+     看着就是点完删卡一下。撤销仍然整表重排一次，撤销是低频操作，不用为它记原位置。 */
+  function removeImages(g, row) {
     const n = g.images.length;
     const ids = new Set(g.images.map(x => x.id));
     const removed = histImgs.filter(x => ids.has(x.id));
-    const keepTop = histPane.scrollTop;
     histImgs = histImgs.filter(x => !ids.has(x.id));
     histTotal = Math.max(0, histTotal - n);
     g.images.forEach(im => optsOf.delete(im.id));
-    paintHistory(histImgs, false);
-    histPane.scrollTop = keepTop;             // 只删一条时别把人弹回顶部
+    // 按 key 重新找行：确认框开着的这几秒里如果刚好出完了新的一批，列表可能已经重画过，
+    // 手里这个 row 就不在文档里了。
+    const old = row && row.isConnected
+      ? row : hist.querySelector(`.pl-hist-row[data-key="${g.key}"]`);
+    if (old) old.remove();
+    histGroups = histGroups.filter(x => x.key !== g.key);
+    paintHistCount();
+    syncHistMore();
     if (g.images.some(im => lastIds.has(im.id))) paintLast(null);   // 下面那张被删了，结果卡也收
-    fillHistPane();                           // 少了一条，后面还有就顺手补上
+    if (!histImgs.length) paintHistory(histImgs, false);            // 删空了：换成空态文案
+    else fillHistPane();                                            // 少了一条，后面还有就顺手补上
 
     let undone = false;
     const tip = toast(n > 1 ? `已删除 ${n} 张` : '已删除', 'ok', {
