@@ -22,6 +22,9 @@ from .api import ROUTERS
 from .worker import worker_loop
 
 APP_ROOT = db.ROOT
+# 前端静态站点单独放 web/，只挂这一个目录：data/（库、图、settings.json 里的密钥）
+# 不再被当作静态资源对外，部署时也不用再在反代上特判拦 /data/
+WEB_DIR = os.path.join(APP_ROOT, 'web')
 
 
 @asynccontextmanager
@@ -49,5 +52,5 @@ for _router in ROUTERS:
 # ---------------- 静态站点 ----------------
 
 # 必须留在所有路由之后：这是 catch-all，先挂会把 /api/* 全吞掉
-if os.path.isdir(os.path.join(APP_ROOT, 'assets')):
-    app.mount('/', StaticFiles(directory=APP_ROOT, html=True), name='static')
+if os.path.isdir(os.path.join(WEB_DIR, 'assets')):
+    app.mount('/', StaticFiles(directory=WEB_DIR, html=True), name='static')
