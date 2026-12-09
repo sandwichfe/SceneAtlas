@@ -744,6 +744,7 @@ function mount(root) {
         aria-label="${open ? '收起任务明细' : '展开任务明细'}"
         title="${open ? '收起任务明细' : '展开任务明细'}">
         ${dot}
+        <span class="pl-pend-total"></span>
         <b class="pl-pend-sum"></b>
         <span class="pl-pend-now"></span>
         <span class="pl-pend-meta"></span>
@@ -753,8 +754,12 @@ function mount(root) {
 
   // 汇总条上的实时内容：状态在排队 / 出图间切换时跟着刷新（每轮轮询都会调）
   function paintPendHead() {
+    const total = pendBox.querySelector('.pl-pend-total');
     const sum = pendBox.querySelector('.pl-pend-sum');
-    if (!sum) return;
+    if (!total || !sum) return;
+    // 最左的胶囊给总量，后面才是拆开的状态：先知道「一共几个」，再看「几个在出 / 几个在等」
+    const totalTxt = `共 ${pendCount()} 个任务`;
+    if (total.textContent !== totalTxt) total.textContent = totalTxt;
     const run = pendings.filter(x => x.status === 'running').length;
     const queued = pendings.length - run;
     const bits = [];
