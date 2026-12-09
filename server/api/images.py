@@ -207,7 +207,7 @@ def snips_delete(sid: str):
 # 历史列表按时间倒序取，换哪本书都是同一份记录。
 
 CUSTOM_PAGE_SIZE = 20   # 历史一页多少条，前端滚到底再来要下一页
-CUSTOM_QUEUE_MAX = 8    # 排队中的自定义出图最多这么多：worker 是串行的，堆太多只是白等
+CUSTOM_QUEUE_MAX = 100    # 排队中的自定义出图最多这么多：worker 是串行的，堆太多只是白等
 CUSTOM_COUNT_MAX = 8    # 一次提交最多出几张：串行出图，张数越多这一条占队列越久
 
 
