@@ -1225,12 +1225,23 @@ mark.hl.on::before { color: #fff; }
   padding-bottom: 8px; border-bottom: 1px dashed var(--line-2);
   background: var(--panel);
 }
-/* 汇总条：[● 1 个出图中 · 5 个排队中] [当前提示词一句话] [阶段 · 用时] [展开] [停止] */
+/* 汇总条：[● 1 个出图中 · 5 个排队中] [当前提示词一句话] [阶段 · 用时] [▾]
+   整条都是开合开关：cursor + hover 底色给可点的提示，不用去瞄一个小按钮 */
 .pl-pend-head {
   display: flex; align-items: center; gap: 7px;
-  min-width: 0; min-height: 24px;
+  min-width: 0; min-height: 24px; padding: 2px 6px; margin: 0 -6px;
+  border-radius: 7px; cursor: pointer;
   font-size: 12px; color: var(--ink-2);
+  transition: background .13s ease;
 }
+.pl-pend-head:hover { background: var(--panel-2); }
+.pl-pend-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 末尾箭头：收起时转成 ▸，看一眼就知道底下还有东西 */
+.pl-pend-caret {
+  flex: 0 0 auto; font-size: 10px; line-height: 1; color: var(--muted);
+  transition: transform .18s ease;
+}
+.pl-pend-head[aria-expanded="false"] .pl-pend-caret { transform: rotate(-90deg); }
 .pl-pend-sum { flex: 0 0 auto; font-weight: 600; }
 /* 当前在出的那条：单行省略，夹在计数和按钮中间，收起时也知道在出什么 */
 .pl-pend-now {
@@ -1243,7 +1254,6 @@ mark.hl.on::before { color: #fff; }
   flex: 0 0 auto; font-size: 11px; color: var(--muted);
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
-.pl-pend-head .mini-btn { flex: 0 0 auto; }
 /* 明细：最多占视口的一小半，再多就在里面自己滚，别把历史顶出去 */
 .pl-pend-body {
   display: flex; flex-direction: column; gap: 6px;

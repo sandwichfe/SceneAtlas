@@ -737,20 +737,17 @@ function mount(root) {
   // 汇总条的骨架：数量 / 当前任务 / 用时都由 paintPendHead 填，只留一个数据来源
   function pendHeadHtml() {
     const open = pendIsOpen();
-    const toggle = pendHasToggle()
-      ? `<button class="mini-btn" data-pend-toggle aria-expanded="${open}"
-                 title="${open ? '收起任务明细' : '展开任务明细'}">${open ? '收起' : '展开'}</button>`
-      : '';
-    const stop = pendings.length
-      ? '<button class="mini-btn" data-pend-stop title="取消正在出的那一个">停止</button>' : '';
     // 只有失败记录时不该有个「在跑」的呼吸点
     const dot = pendings.length ? '<span class="pl-queue-dot" aria-hidden="true"></span>' : '';
-    return `<div class="pl-pend-head">
+    // 整条就是开关：不用瞄准一个小按钮，点行内任意位置都能开合；末尾箭头是收/放的提示
+    return `<div class="pl-pend-head" role="button" tabindex="0" aria-expanded="${open}"
+        aria-label="${open ? '收起任务明细' : '展开任务明细'}"
+        title="${open ? '收起任务明细' : '展开任务明细'}">
         ${dot}
         <b class="pl-pend-sum"></b>
         <span class="pl-pend-now"></span>
         <span class="pl-pend-meta"></span>
-        ${toggle}${stop}
+        <span class="pl-pend-caret" aria-hidden="true">▾</span>
       </div>`;
   }
 
@@ -794,22 +791,25 @@ function mount(root) {
     pendBox.innerHTML = pendHeadHtml() +
       `<div class="pl-pend-body${pendIsOpen() ? '' : ' hidden'}">${rows}</div>`;
     paintPendHead();
-    const toggle = pendBox.querySelector('[data-pend-toggle]');
-    if (toggle) toggle.onclick = () => {
-      pendListOpen = !pendIsOpen();
-      const body = pendBox.querySelector('.pl-pend-body');
-      if (body) body.classList.toggle('hidden', !pendListOpen);
-      toggle.setAttribute('aria-expanded', pendListOpen ? 'true' : 'false');
-      toggle.textContent = pendListOpen ? '收起' : '展开';
-      toggle.title = pendListOpen ? '收起任务明细' : '展开任务明细';
-      // 藏起来时量不到行高，展开后补一次「展开全文」的判定
-      if (pendListOpen) markPromptOverflow(pendBox);
-    };
-    const stop = pendBox.querySelector('[data-pend-stop]');
-    if (stop) stop.onclick = () => {
-      const runOne = pendings.find(x => x.status === 'running') || pendings[0];
-      if (runOne) cancelJob(runOne.id);
-    };
+    // 整条汇总条都能点：点哪都开合，键盘 Enter / 空格同样生效
+    const head = pendBox.querySelector('.pl-pend-head');
+    if (head) {
+      const flip = () => {
+        pendListOpen = !pendIsOpen();
+        const body = pendBox.querySelector('.pl-pend-body');
+        if (body) body.classList.toggle('hidden', !pendListOpen);
+        head.setAttribute('aria-expanded', pendListOpen ? 'true' : 'false');
+        const label = pendListOpen ? '收起任务明细' : '展开任务明细';
+        head.setAttribute('aria-label', label);
+        head.title = label;
+        // 藏起来时量不到行高，展开后补一次「展开全文」的判定
+        if (pendListOpen) markPromptOverflow(pendBox);
+      };
+      head.onclick = flip;
+      head.onkeydown = e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); }
+      };
+    }
     pendBox.querySelectorAll('.pl-hist-row').forEach(row => {
       const key = row.dataset.pid || row.dataset.fid;
       if (!pendOpen.has(key)) return;
