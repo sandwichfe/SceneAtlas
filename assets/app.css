@@ -1214,13 +1214,41 @@ mark.hl.on::before { color: #fff; }
   .pl-detail-rows { grid-template-columns: 1fr; }
 }
 
-/* 进行中区：提交了但还没出完的任务置顶，和已完成的历史用一条虚线隔开 */
+/* 进行中区：一条汇总条 + 可折叠的任务明细。
+   以前所有任务行都钉在历史页顶部，任务一多就把下面的历史列表挡掉一大片；
+   现在汇总条恒为一行（几个在出、当前在出什么、用时多少都在这一行里），
+   明细默认收起，展开也限高、内部自己滚，历史列表始终露得出来。
+   仍然钉在顶部：往下翻旧图时，正在出的那几个始终看得见。 */
 .pl-pending {
   display: flex; flex-direction: column; gap: 6px;
-  /* 钉在历史页顶部：往下翻旧图时，正在出的那几个始终看得见 */
   position: sticky; top: 0; z-index: 2;
   padding-bottom: 8px; border-bottom: 1px dashed var(--line-2);
   background: var(--panel);
+}
+/* 汇总条：[● 1 个出图中 · 5 个排队中] [当前提示词一句话] [阶段 · 用时] [展开] [停止] */
+.pl-pend-head {
+  display: flex; align-items: center; gap: 7px;
+  min-width: 0; min-height: 24px;
+  font-size: 12px; color: var(--ink-2);
+}
+.pl-pend-sum { flex: 0 0 auto; font-weight: 600; }
+/* 当前在出的那条：单行省略，夹在计数和按钮中间，收起时也知道在出什么 */
+.pl-pend-now {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono); font-size: 11.5px; color: var(--muted);
+}
+/* 阶段 / 用时：等宽数字，字数变化时按钮不左右抖 */
+.pl-pend-meta {
+  flex: 0 0 auto; font-size: 11px; color: var(--muted);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.pl-pend-head .mini-btn { flex: 0 0 auto; }
+/* 明细：最多占视口的一小半，再多就在里面自己滚，别把历史顶出去 */
+.pl-pend-body {
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: min(42vh, 320px); overflow-y: auto;
+  overscroll-behavior: contain;   /* 滚到头别把历史一起带着滚 */
 }
 .pl-hist-row.pl-pend { border-style: dashed; background: var(--panel); }
 .pl-hist-row.pl-pend-failed { border-left: 2px solid var(--danger); background: #fdf9f8; }
@@ -1562,6 +1590,9 @@ mark.hl.on::before { color: #fff; }
   .pl-hist-acts [data-copy] { display: none; }
   .pl-hist-acts { gap: 0; }
   .pl-tag { max-width: 118px; }
+  /* 进行中区的汇总条：窄屏塞不下「提示词 + 阶段」，只留计数和按钮，明细里看全 */
+  .pl-pend-now { display: none; }
+  .pl-pend-body { max-height: min(46vh, 300px); }
 
   /* --- 手机上交给页面整体滚动 ---
      内部滚动容器（列表 / 正文）在移动浏览器里受地址栏收放、dvh 兼容影响，容易算错高度滚不动，

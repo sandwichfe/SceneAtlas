@@ -724,11 +724,92 @@ function mount(root) {
       </div>`;
   }
 
+  /* 进行中区 = 一条汇总条 + 可折叠的明细。
+     以前所有任务行都钉在历史页顶部，任务一多就把下面的历史列表挡掉一大片；
+     现在汇总条恒为一行（几个在出、当前在出什么、用时多少都在这一行里），
+     明细默认收起，展开也限高、内部自己滚，历史列表始终露得出来。
+     pendListOpen 记住用户手动开合的结果；null = 还没动过，按任务数自动定（少就展开）。 */
+  let pendListOpen = null;
+  const pendCount = () => pendings.length + pendFails.length;
+  const pendHasToggle = () => pendCount() > 2;   // 一两条时没必要折，直接铺开
+  const pendIsOpen = () => (pendListOpen === null ? !pendHasToggle() : pendListOpen);
+
+  // 汇总条的骨架：数量 / 当前任务 / 用时都由 paintPendHead 填，只留一个数据来源
+  function pendHeadHtml() {
+    const open = pendIsOpen();
+    const toggle = pendHasToggle()
+      ? `<button class="mini-btn" data-pend-toggle aria-expanded="${open}"
+                 title="${open ? '收起任务明细' : '展开任务明细'}">${open ? '收起' : '展开'}</button>`
+      : '';
+    const stop = pendings.length
+      ? '<button class="mini-btn" data-pend-stop title="取消正在出的那一个">停止</button>' : '';
+    // 只有失败记录时不该有个「在跑」的呼吸点
+    const dot = pendings.length ? '<span class="pl-queue-dot" aria-hidden="true"></span>' : '';
+    return `<div class="pl-pend-head">
+        ${dot}
+        <b class="pl-pend-sum"></b>
+        <span class="pl-pend-now"></span>
+        <span class="pl-pend-meta"></span>
+        ${toggle}${stop}
+      </div>`;
+  }
+
+  // 汇总条上的实时内容：状态在排队 / 出图间切换时跟着刷新（每轮轮询都会调）
+  function paintPendHead() {
+    const sum = pendBox.querySelector('.pl-pend-sum');
+    if (!sum) return;
+    const run = pendings.filter(x => x.status === 'running').length;
+    const queued = pendings.length - run;
+    const bits = [];
+    if (run) bits.push(`${run} 个出图中`);
+    if (queued) bits.push(`${queued} 个排队中`);
+    if (pendFails.length) bits.push(`${pendFails.length} 个失败`);
+    const sumTxt = bits.join(' · ');
+    if (sum.textContent !== sumTxt) sum.textContent = sumTxt;
+    // 收起时也知道在出什么：提示词压成一行，后面跟阶段 / 用时
+    const it = pendings.find(x => x.status === 'running') || pendings[0];
+    const nowTxt = it ? String(it.prompt || '').replace(/\s+/g, ' ').trim() : '';
+    // 一次出多张时顺带报个进度，收起状态下也知道出了几张
+    const n = it ? Math.max(1, +it.count || 1) : 1;
+    const progress = n > 1 ? `${Math.min(n, (it.imageIds || []).length)}/${n} 张` : '';
+    const metaTxt = it ? [pendStageText(it), progress, elapsedText(it)].filter(Boolean).join(' · ') : '';
+    const now = pendBox.querySelector('.pl-pend-now');
+    if (now && now.textContent !== nowTxt) { now.textContent = nowTxt; now.title = nowTxt; }
+    const meta = pendBox.querySelector('.pl-pend-meta');
+    if (meta && meta.textContent !== metaTxt) meta.textContent = metaTxt;
+  }
+
   // 只有任务集合变了才整段重画；纯进度变化走 refreshPendRows，保住展开态和选中文本
   function paintPending() {
     const rows = pendFails.map(failRowHtml).join('') + pendings.map(pendRowHtml).join('');
-    pendBox.innerHTML = rows;
+    if (!rows) pendListOpen = null;   // 全部收尾后回到「按数量自动」的默认态
     pendBox.classList.toggle('hidden', !rows);
+    if (!rows) {
+      pendBox.innerHTML = '';
+      paintQueueBar();
+      paintStage();
+      return;
+    }
+    // 明细 DOM 一直在，开合只切 hidden：不用重画，缩略图不会重新请求、闪一下
+    pendBox.innerHTML = pendHeadHtml() +
+      `<div class="pl-pend-body${pendIsOpen() ? '' : ' hidden'}">${rows}</div>`;
+    paintPendHead();
+    const toggle = pendBox.querySelector('[data-pend-toggle]');
+    if (toggle) toggle.onclick = () => {
+      pendListOpen = !pendIsOpen();
+      const body = pendBox.querySelector('.pl-pend-body');
+      if (body) body.classList.toggle('hidden', !pendListOpen);
+      toggle.setAttribute('aria-expanded', pendListOpen ? 'true' : 'false');
+      toggle.textContent = pendListOpen ? '收起' : '展开';
+      toggle.title = pendListOpen ? '收起任务明细' : '展开任务明细';
+      // 藏起来时量不到行高，展开后补一次「展开全文」的判定
+      if (pendListOpen) markPromptOverflow(pendBox);
+    };
+    const stop = pendBox.querySelector('[data-pend-stop]');
+    if (stop) stop.onclick = () => {
+      const runOne = pendings.find(x => x.status === 'running') || pendings[0];
+      if (runOne) cancelJob(runOne.id);
+    };
     pendBox.querySelectorAll('.pl-hist-row').forEach(row => {
       const key = row.dataset.pid || row.dataset.fid;
       if (!pendOpen.has(key)) return;
@@ -773,7 +854,8 @@ function mount(root) {
         countTag.textContent = done ? `${done}/${it.count} 张` : `${it.count} 张`;
       }
     });
-    paintStage();   // 骨架上的阶段 / 用时跟着一起走
+    paintPendHead();   // 汇总条上的阶段 / 用时 / 排队数跟着一起走
+    paintStage();      // 骨架上的阶段 / 用时跟着一起走
   }
 
 
