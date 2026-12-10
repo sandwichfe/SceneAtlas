@@ -6,7 +6,8 @@ ComfyUI 里「保存」下来的 workflow 是画布格式，而提交任务要�
 
   - Reroute / PrimitiveNode / rgthree 的虚拟节点会被透明处理
   - mode=4（bypass）的节点按同类型输入穿透，不提交
-  - mode=2（永不执行）的节点直接报错，因为下游拿不到值
+  - mode=2（静音 / 永不执行）的节点及其死分支不提交（和画布行为一致），
+    只有剪不断的情况才报错
   - 可选地把 checkpoint / 种子 / 正负提示词 / 分辨率换成占位符
 
 只支持平面图；带子图（definitions）的工作流会明确报错。
@@ -53,6 +54,8 @@ CHECKPOINT_TYPES = {'UNETLoader', 'CheckpointLoaderSimple', 'ImageOnlyCheckpoint
 SIZE_NODE_TYPES = {'EmptyLatentImage', 'EmptySD3LatentImage'}
 SAMPLER_TYPES = {'KSampler', 'KSamplerAdvanced', 'KSamplerSelect', 'SamplerCustom',
                  'SamplerCustomAdvanced'}
+# 能把图落盘的节点：一个都没有的话，任务跑完也取不到成品
+OUTPUT_TYPES = {'SaveImage', 'BatchImageSaverCN', 'Image Save'}
 
 # 接口开放的占位符。想多开一个（比如想能换底模），把名字加进来即可，
 # 下面各个绑定分支已经按名字 gate 好了。
@@ -95,6 +98,11 @@ def _input_names(info):
     return names
 
 
+# 这两类是「输入容器」而不是控件：matchtype 只是个类型选择器，autogrow 会长出
+# 一堆以 prefix 开头的真实输入（image_0、image_1…），都不占 widgets_values 的格子。
+NON_WIDGET_TYPES = {'COMFY_MATCHTYPE_V3', 'COMFY_AUTOGROW_V3'}
+
+
 def _widget_names(info):
     """按 object_info 里 required → optional 的顺序，列出所有控件输入名。"""
     names = []
@@ -102,6 +110,11 @@ def _widget_names(info):
     for group in ('required', 'optional'):
         for name, ent in (inp.get(group) or {}).items():
             t = ent[0] if isinstance(ent, (list, tuple)) and ent else ent
+            opt = ent[1] if isinstance(ent, (list, tuple)) and len(ent) > 1 else None
+            if isinstance(opt, dict) and opt.get('forceInput'):
+                continue                    # 纯插座（只能连线），从来不是控件
+            if isinstance(t, str) and t in NON_WIDGET_TYPES:
+                continue
             if isinstance(t, list) or (isinstance(t, dict) and 'options' in t):
                 names.append(name)          # 下拉框
             elif isinstance(t, str) and t not in LINK_TYPES:
@@ -109,43 +122,125 @@ def _widget_names(info):
     return names
 
 
-def _node_widgets(node, info):
-    """取出节点的控件值：新版前端给了 widgets_values_named，直接按名字取。"""
+def _widget_entry(info, name):
+    """object_info 里某个输入的声明（形如 [类型, 选项] 或裸类型）。"""
+    inp = (info or {}).get('input') or {}
+    for group in ('required', 'optional'):
+        ent = (inp.get(group) or {}).get(name)
+        if ent is not None:
+            return ent
+    return None
+
+
+def _subwidget_names(info, name, selected):
+    """动态下拉（COMFY_DYNAMICCOMBO_V3）的子控件名。
+
+    这些子控件的值在位置表里各占一格，而输入名是 "resize_type.multiplier" 这种
+    带前缀的写法，随当前选中的选项变化（选「按倍率」才有多倍率这一格）。
+    """
+    ent = _widget_entry(info, name)
+    t = ent[0] if isinstance(ent, (list, tuple)) and ent else ent
+    if not (isinstance(t, list) and t and t[0] == 'COMFY_DYNAMICCOMBO_V3'):
+        return []
+    opt_meta = t[1] if len(t) > 1 and isinstance(t[1], dict) else {}
+    for opt in opt_meta.get('options') or []:
+        if not isinstance(opt, dict) or opt.get('key') != selected:
+            continue
+        ins = opt.get('inputs') or {}
+        names = []
+        for group in ('required', 'optional'):
+            names.extend((ins.get(group) or {}).keys())
+        return names
+    return []
+
+
+def _positional_widgets(node, info, named=None):
+    """把位置表 widgets_values 按 object_info 的声明顺序映射成 {控件名: 值}。"""
     vals = node.get('widgets_values')
-    named = node.get('widgets_values_named')
-    if not isinstance(named, dict) and isinstance(vals, dict):
-        named = vals
-    if isinstance(named, dict):
-        # 只保留真正的输入名。注意动态下拉（COMFY_DYNAMICCOMBO_V3）的子控件
-        # 在 named 里是 "resize_type.multiplier" 这种带前缀的键，而 /prompt 里
-        # 要的正是这个带前缀的全名——不能按顶层输入名过滤掉，否则像
-        # ResizeImageMaskNode 就会少了 multiplier，ComfyUI 直接报
-        # 「Required input is missing: multiplier」并把整条下游支路忽略。
-        allowed = set(_input_names(info))
-        return {k: v for k, v in named.items()
-                if k in allowed or ('.' in k and k.split('.', 1)[0] in allowed)}
-    names = _widget_names(info)
-    if not names or not isinstance(vals, list):
+    if not isinstance(vals, list):
         return {}
-    # 老格式：按顺序塞；被转成连线的控件不在 widgets_values 里，先剔掉
-    linked = set()
-    for inp in node.get('inputs') or []:
-        if inp.get('link') is not None:
-            w = inp.get('widget') or {}
-            name = inp.get('name') or w.get('name')
-            if name:
-                linked.add(name)
-    order = [n for n in names if n not in linked]
+    all_names = _widget_names(info)
+    if not all_names or not vals:
+        return {}
+    # 哪些控件真的占了一个格子？命名表最可靠——它相当于「节点上现有控件」的快照。
+    # 同一个控件被转成连线后，有的仍占格子（如 seed 连 rgthree 的 Seed），有的已经
+    # 不占（forceInput、动态增删的插座），只看 object_info 分不出来；命名表里出现过
+    # 这个名字（或它的子控件 "父.子"）才算占格。
+    names = all_names
+    if isinstance(named, dict) and named:
+        parents = {k.split('.', 1)[0] for k in named}
+        names = [n for n in all_names if n in named or n in parents]
+    if not names:
+        return {}
+    # 动态下拉子控件占的格子用命名表确认（命名表带 "父.子" 的键，顺序即槽位顺序）；
+    # 命名表没有这份信息时，按 object_info 里当前选项的 inputs 推。
+    subs = {}
+    if isinstance(named, dict):
+        for key in named:
+            if '.' in key:
+                parent = key.split('.', 1)[0]
+                if parent in names:
+                    subs.setdefault(parent, []).append(key)
     out = {}
     i = 0
-    for name in order:
+    for name in names:
         if i >= len(vals):
             break
         out[name] = vals[i]
         i += 1
         if name in SEED_NAMES and i < len(vals) and isinstance(vals[i], str) and vals[i] in CONTROL_VALUES:
             i += 1  # control_after_generate
+        children = subs.get(name) or [name + '.' + s for s in _subwidget_names(info, name, out[name])]
+        for child in children:
+            if i >= len(vals):
+                break
+            out[child] = vals[i]
+            i += 1
     return out
+
+
+def _node_widgets(node, info, warn=None):
+    """取出节点的控件值。
+
+    ComfyUI 前端把同一批控件值存了两份：位置表 widgets_values（数组，靠顺序对位，
+    不带名字）和命名表 widgets_values_named（字典，靠控件名）。两者权威性不对等：
+    「按名字还原」的开关 Comfy.Workflow.NamedValuesRestore 在 0.45 前端里仍是
+    experimental + defaultValue:false，所以画布读文件、排队执行、保存都以位置表为准，
+    命名表只是随文件附带的一份副本。两份一旦不一致（跨版本迁移时前端会漏同步），
+    谁优先就读到了不同的参数——这里必须跟源头同口径，以位置表为主。
+
+    命名表只剩两个用途：一是补动态下拉的子控件（"resize_type.multiplier" 这类键在
+    位置表里没有独立名字，必须带上，否则 ComfyUI 报 Required input is missing）；
+    二是位置表完全没有可用信息时（老格式把值存成 dict、或 object_info 里查不到控件名）
+    整体退回命名表。
+
+    两份都有但值不一致时通过 warn 回调抛一条提示：这种文件本身已经自相矛盾，
+    继续安静地跑，出图就会和画布上看到的不是同一组参数。
+    """
+    vals = node.get('widgets_values')
+    named = node.get('widgets_values_named')
+    if not isinstance(named, dict) and isinstance(vals, dict):
+        named = vals          # 老格式：值直接存成 dict，本身就是命名表
+    if not isinstance(named, dict):
+        named = None
+
+    pos = _positional_widgets(node, info, named)
+    if pos:
+        allowed = set(_input_names(info))
+        for key, val in (named or {}).items():
+            if key in pos:
+                if pos[key] != val and warn:
+                    warn('节点 #%s(%s) 的 %s：位置表=%r / 命名表=%r，按位置表执行（与 ComfyUI 画布一致）'
+                         % (node.get('id'), node.get('type'), key, pos[key], val))
+            elif '.' in key and key.split('.', 1)[0] in allowed:
+                pos[key] = val   # 位置表没给到这格（旧文件没存子控件槽位）才用命名表补
+        return pos
+
+    if named:
+        allowed = set(_input_names(info))
+        return {k: v for k, v in named.items()
+                if k in allowed or ('.' in k and k.split('.', 1)[0] in allowed)}
+    return {}
 
 
 class _Converter:
@@ -163,8 +258,18 @@ class _Converter:
                 self.links[l['id']] = l
         self.warnings = []
         self.unknown = set()
+        self._widget_warned = 0
+        self.skipped_muted = []
 
     # ---------- 工具 ----------
+    def _warn_widget(self, msg):
+        """控件值两份不一致的提示，同一份工作流里最多列 8 条，免得刷屏。"""
+        if self._widget_warned < 8:
+            self.warnings.append(msg)
+        elif self._widget_warned == 8:
+            self.warnings.append('还有其它节点的「位置表 / 命名表」不一致，已省略')
+        self._widget_warned += 1
+
     def _is_skip(self, node):
         t = node.get('type')
         if t in SKIP_TYPES or t in TRANSPARENT_TYPES or t in PRIMITIVE_TYPES or t in VIRTUAL_VALUE_TYPES:
@@ -178,6 +283,72 @@ class _Converter:
 
     def _input_name(self, inp):
         return inp.get('name') or (inp.get('widget') or {}).get('name')
+
+    def _muted_nodes(self):
+        """画布上被静音（mode=2，右键「永不执行」）的节点。"""
+        return {nid: n for nid, n in self.nodes.items() if self._mode(n) == MUTE_MODE}
+
+    def _origin_ids(self, link_id, want_type, seen=None):
+        """一条连线真正供数据的节点 id 集合（穿透 reroute / bypass，跳过纯画布节点）。
+
+        返回集合而不是单个 id：bypass 节点会把上游按同类型穿透，理论上只有一个来源，
+        但多个同类型输入时取全部，宁可多算也不漏掉「某一路来自静音节点」。
+        """
+        seen = set(seen or ())
+        if link_id is None or link_id in seen:
+            return set()
+        seen.add(link_id)
+        l = self.links.get(link_id)
+        if not l:
+            return set()
+        origin = l['origin']
+        node = self.nodes.get(origin)
+        if node is None:
+            return set()
+        t = node.get('type')
+        if t in PRIMITIVE_TYPES or t in VIRTUAL_VALUE_TYPES or t in SKIP_TYPES:
+            return set()        # 常量 / 画布装饰，不是数据来源
+        if self._mode(node) == BYPASS_MODE:
+            same = [i for i in (node.get('inputs') or [])
+                    if i.get('link') is not None and i.get('type') in (want_type, '*', None)]
+            out = set()
+            for i in same:
+                out |= self._origin_ids(i['link'], want_type, seen)
+            return out
+        if t in TRANSPARENT_TYPES:
+            out = set()
+            for i in (node.get('inputs') or []):
+                if i.get('link') is not None:
+                    out |= self._origin_ids(i['link'], want_type, seen)
+            return out
+        return {origin}
+
+    def _dead_nodes(self):
+        """静音节点 + 只能靠它供数据的下游，合成整条「死分支」。
+
+        语义和 ComfyUI 画布一致：mode=2 的节点不执行，需要它输出的下游也跑不起来。
+        判定用不动点迭代——某节点只要有一个输入的真源头落在死集合里，它就是死的；
+        这样末端（如被静音的 SaveImage / PreviewImage）会被剪掉，而跟它并行的另一条
+        分支只要源头还活着就不受影响，不会被误伤。
+        """
+        muted = self._muted_nodes()
+        if not muted:
+            return set(), muted
+        dead = set(muted)
+        changed = True
+        while changed:
+            changed = False
+            for nid, node in self.nodes.items():
+                if nid in dead or self._is_skip(node):
+                    continue
+                for inp in node.get('inputs') or []:
+                    if inp.get('link') is None:
+                        continue
+                    if self._origin_ids(inp['link'], inp.get('type')) & dead:
+                        dead.add(nid)
+                        changed = True
+                        break
+        return dead, muted
 
     def resolve(self, link_id, want_type, seen=None):
         """把一条连线解析成 API 格式里的 [节点id, 输出槽]，顺带穿掉 Reroute / bypass。"""
@@ -229,18 +400,28 @@ class _Converter:
     # ---------- 转换 ----------
     def to_prompt(self):
         prompt = {}
+        # 静音节点（mode=2）连同它的死分支一起剪掉。以前是把静音节点照样提交，
+        # 结果被静音的 SaveImage/PreviewImage 在 ComfyUI 里真的出图（白跑一遍），
+        # pick_final 取「最后一张」时还可能把它当成成品入库。
+        dead, muted = self._dead_nodes()
+        skipped_muted = []
         for node in self.graph.get('nodes') or []:
             if not isinstance(node, dict):
                 continue
             t = node.get('type')
             if self._is_skip(node):
                 continue
+            nid = node.get('id')
+            if nid in dead:
+                if nid in muted:
+                    skipped_muted.append(node)
+                continue
             if self._mode(node) == BYPASS_MODE:
                 continue   # bypass 的节点不提交，连线已经穿透
             info = self.info.get(t)
             if info is None:
                 self.unknown.add(t)
-                prompt[str(node['id'])] = {'class_type': t, 'inputs': {}}
+                prompt[str(nid)] = {'class_type': t, 'inputs': {}}
                 continue
             inputs = {}
             for inp in node.get('inputs') or []:
@@ -249,14 +430,37 @@ class _Converter:
                 if lid is None or not name:
                     continue
                 inputs[name] = self.resolve(lid, inp.get('type'))
-            for k, v in _node_widgets(node, info).items():
+            for k, v in _node_widgets(node, info, self._warn_widget).items():
                 if k not in inputs:
                     inputs[k] = v
             ent = {'class_type': t, 'inputs': inputs}
             title = node.get('title')
             if title:
                 ent['_meta'] = {'title': title}
-            prompt[str(node['id'])] = ent
+            prompt[str(nid)] = ent
+
+        self.skipped_muted = skipped_muted
+        if skipped_muted:
+            # 剪干净了不报错，只说清楚剪了谁——不然「怎么少了一步」很难查
+            extra = len(dead) - len(muted)
+            self.warnings.append(
+                '已跳过 %d 个静音节点（画布上 mode=2，永不执行）：%s%s'
+                % (len(skipped_muted),
+                   '、'.join('#%s(%s)' % (n.get('id'), n.get('type')) for n in skipped_muted),
+                   ('，连同依赖它们的 %d 个下游节点一并跳过' % extra) if extra > 0 else ''))
+
+        # 兜底：静音节点被别处当上游引用、又剪不断（下游还被别的活分支共用）时，
+        # 只能报错——静默地把它当成品跑出来，比报错更糟。
+        stuck = []
+        for nid, ent in prompt.items():
+            for k, v in (ent.get('inputs') or {}).items():
+                if isinstance(v, list) and len(v) == 2 and str(v[0]) in dead:
+                    stuck.append('#%s(%s).%s' % (nid, ent['class_type'], k))
+        if stuck:
+            raise ConvertError(
+                '这些输入的数据来自被静音的节点，剪不掉也跑不通：%s。'
+                '请在 ComfyUI 里把相关节点改成 bypass 或启用后重新保存'
+                % '、'.join(sorted(stuck)))
         return prompt
 
     # ---------- 文本链 ----------
@@ -632,6 +836,30 @@ def looks_like_api(obj):
     return all(isinstance(v, dict) and 'class_type' in v for v in obj.values())
 
 
+def model_files(prompt):
+    """从 API 格式的 prompt 里读出真正用到的模型文件（底模 / UNET）。
+
+    设置面板里选的 checkpoint 对「自带工作流」的模板往往完全无效——模板可能用
+    UNETLoader 跑别的底模，也不经过 CheckpointLoaderSimple。以前 meta.params.ckpt
+    和日志都直接抄设置里的值，历史回看会误判「这张是什么模型出的」。这里按图里
+    真实存在的 loader 读，多个（多段式工作流换底模）就都列出来。
+
+    返回 [{'node': '12', 'class_type': 'UNETLoader', 'field': 'unet_name', 'value': '...'}]；
+    仍是占位符（{{ckpt}}）的值不算——那说明还没填。
+    """
+    out = []
+    for nid, ent in (prompt or {}).items():
+        if not isinstance(ent, dict):
+            continue
+        ins = ent.get('inputs') or {}
+        for field in ('unet_name', 'ckpt_name'):
+            val = ins.get(field)
+            if isinstance(val, str) and val.strip() and '{{' not in val:
+                out.append({'node': str(nid), 'class_type': ent.get('class_type') or '',
+                            'field': field, 'value': val})
+    return out
+
+
 def convert(graph, object_info, bind=True):
     """返回 {'prompt': {...}, 'warnings': [...], 'bound': [...], 'nodes': n}"""
     if not isinstance(graph, dict) or not isinstance(graph.get('nodes'), list):
@@ -643,13 +871,21 @@ def convert(graph, object_info, bind=True):
     conv = _Converter(graph, object_info)
     prompt = conv.to_prompt()
     if not prompt:
+        if conv.skipped_muted:
+            raise ConvertError('工作流里的节点全被静音了（mode=2），没有任何能执行的节点：%s'
+                               % '、'.join('#%s' % n.get('id') for n in conv.skipped_muted))
         raise ConvertError('转换后没有任何节点，确认工作流不是空的')
     if conv.unknown:
         raise ConvertError('这些节点没在 ComfyUI 里注册（缺少对应的 custom node）：%s'
                            % ', '.join(sorted(conv.unknown)))
     bound, defaults = conv.bind_placeholders(prompt) if bind else ([], {})
-    if not any(e['class_type'] in ('SaveImage', 'BatchImageSaverCN', 'Image Save')
-               for e in prompt.values()):
+    if not any(e['class_type'] in OUTPUT_TYPES for e in prompt.values()):
+        if conv.skipped_muted:
+            # 静音把出图链剪断了：照常提交只会跑完拿不到图，直接说清楚原因
+            raise ConvertError(
+                '静音节点把整条出图链剪掉了，提交后也不会有图片：%s。'
+                '请在 ComfyUI 里启用它（或改成 bypass）后重新保存'
+                % '、'.join('#%s(%s)' % (n.get('id'), n.get('type')) for n in conv.skipped_muted))
         conv.warnings.append('没有启用的 SaveImage 节点，任务跑完也取不到图片')
     return {'prompt': prompt, 'warnings': conv.warnings,
             'bound': sorted(set(bound), key=bound.index),

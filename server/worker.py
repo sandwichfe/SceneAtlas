@@ -9,7 +9,7 @@ import json
 import os
 import time
 
-from . import comfy, db
+from . import comfy, db, wf2api
 from .config import comfy_headers, load_settings
 from .progress import start_extract_log
 
@@ -157,13 +157,21 @@ async def run_job(job):
             raise Canceled()
 
         backend = pick_image_backend(img_cfg)
+        jopts = job.get('opts') or {}
         if backend == 'openai':
             note('后端：OpenAI 兼容图像接口 · 模型 %s'
                  % ((img_cfg.get('openai') or {}).get('model') or '(未填)'))
         else:
-            note('后端：本地 ComfyUI · checkpoint %s' % (img_cfg.get('ckpt') or '(模板不需要)'))
+            # 模型到底是谁的：模板里有 {{ckpt}} 才是设置面板说了算，否则模板自带的
+            # loader 说了算——以前这里一律抄设置里的 checkpoint，日志和 meta 都在骗人。
+            # 真实文件名等组装完任务、从图里读出来再报（见下面的「模型（读自工作流）」）。
+            tpl_now = img_cfg.get('workflow') or comfy.DEFAULT_WORKFLOW
+            if '{{ckpt}}' in tpl_now:
+                note('后端：本地 ComfyUI · checkpoint %s（设置面板提供）'
+                     % (img_cfg.get('ckpt') or '(未选)'))
+            else:
+                note('后端：本地 ComfyUI · 模型由模板自带的 loader 决定（设置里的 checkpoint 不参与）')
         # 一眼看出这次用的是哪份模板：自定义出图会带自己的一份，别让人猜是不是还走了全局
-        jopts = job.get('opts') or {}
         note('工作流：%s' % (('本次任务自带（%d 字符）' % len(jopts.get('workflow') or ''))
                             if jopts.get('workflow') else '设置里的当前模板'))
         note('任务 %s · %d 字提示词' % (jid, len(job['prompt'] or '')))
@@ -206,6 +214,9 @@ async def run_job(job):
             'sampler': img_cfg.get('sampler') or '',
             'scheduler': img_cfg.get('scheduler') or '',
             'ckpt': img_cfg.get('ckpt') or '',
+            # 设置面板选的值单独记一份：模板自带 loader 时它并不参与出图，
+            # 混进 ckpt 会让历史回看误判（真正的模型在下面从图里读出来覆盖）
+            'ckptSetting': img_cfg.get('ckpt') or '',
             'model': (img_cfg.get('openai') or {}).get('model') or '',
             'workflowName': (jopts.get('wfName') or '').strip(),   # 模板库里的名字；空=跟随设置
             'ratio': (jopts.get('ratio') or '').strip(),           # 画面比例；空=手填宽高
@@ -222,6 +233,7 @@ async def run_job(job):
             tag = ('第 %d/%d 张' % (idx + 1, count)) if count > 1 else ''
             seed_used = base_seed + idx      # 同批必须换种子，否则 N 张出来一模一样
             t_img = time.time()              # 这一张的起点：落库时把净耗时写进 meta
+            img_params = params              # 这一张的参数快照；comfyui 分支会换成本图真实模型
 
             def stage(text, _tag=tag):
                 if jid in CANCELED:
@@ -252,6 +264,28 @@ async def run_job(job):
                     'prefix': 'atlas',
                     'ref_image': ref_name,
                 })
+                # 这张图真正用的是什么模型：从刚组装好的图里读 loader，而不是抄设置。
+                # 多段式工作流换底模时会有多个 loader，按节点顺序列出来。
+                stages = wf2api.model_files(wf)
+                img_params = dict(params)
+                if stages:
+                    img_params['ckpt'] = ' + '.join(dict.fromkeys(s['value'] for s in stages))
+                    img_params['ckptFrom'] = 'workflow'
+                    img_params['models'] = [{'node': s['node'], 'class_type': s['class_type'],
+                                             'file': s['value']} for s in stages]
+                elif '{{ckpt}}' in tpl:
+                    img_params['ckptFrom'] = 'settings'
+                else:
+                    img_params['ckpt'] = ''
+                    img_params['ckptFrom'] = 'none'
+                if idx == 0:
+                    if stages:
+                        note('模型（读自工作流）：%s'
+                             % '、'.join('%s #%s' % (s['value'], s['node']) for s in stages))
+                    elif '{{ckpt}}' in tpl:
+                        note('模型（读自设置）：%s' % img_params['ckpt'])
+                    else:
+                        note('模型：这份模板里没找到 UNETLoader / CheckpointLoaderSimple')
                 db.update_job(jid, stage=(tag + ' · 提交任务') if tag else '提交任务')
                 note('POST %s/prompt · %dx%d · %s 步 · cfg %s · seed %s'
                      % (img_cfg['comfyUrl'], img_cfg.get('width', 1024), img_cfg.get('height', 576),
@@ -279,7 +313,7 @@ async def run_job(job):
                 meta = dict(meta, batch=jid, index=idx, count=count)
             # 一张出完就入库存盘，并把 id 追加到 job.image_ids：
             # 出图台的任务行轮询到新 id 就能立刻把这张显示出来
-            iid, fname = _store_image(job, data, seed_used, dict(meta, params=params))
+            iid, fname = _store_image(job, data, seed_used, dict(meta, params=img_params))
             saved.append(iid)
             db.update_job(jid, image_id=iid, image_ids=json.dumps(saved))
             if job.get('kind') == 'snip' and job.get('snipId'):
