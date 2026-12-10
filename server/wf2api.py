@@ -9,6 +9,8 @@ ComfyUI 里「保存」下来的 workflow 是画布格式，而提交任务要�
   - mode=2（静音 / 永不执行）的节点及其死分支不提交（和画布行为一致），
     只有剪不断的情况才报错
   - 可选地把 checkpoint / 种子 / 正负提示词 / 分辨率换成占位符
+  - 提示词注入不做猜测：文本链上不止一个输入框时，只认标题里写了
+    {{prompt}} 的那个；没有就直接报错，让作者在工作流里标清楚
 
 只支持平面图；带子图（definitions）的工作流会明确报错。
 """
@@ -499,12 +501,30 @@ class _Converter:
                     out.setdefault(ph, []).append((nid, field))
         return out
 
+    def _describe_leaves(self, prompt, leaves):
+        """把文本叶子列成「#id「标题」"文本开头…"」的形式，报错时让人一眼认出来。"""
+        parts = []
+        for nid, _field, txt in leaves:
+            title = ((prompt.get(nid) or {}).get('_meta') or {}).get('title') or '(无标题)'
+            preview = ' '.join((txt or '').split())
+            if len(preview) > 16:
+                preview = preview[:16] + '…'
+            parts.append('#%s「%s」%s' % (nid, title, ('“%s”' % preview) if preview else '(空)'))
+        return '、'.join(parts)
+
     def _inject_text(self, prompt, cid, ph):
         """把占位符写进 text 链路；返回真正写入的节点 id，没写返回 None。
 
-        - text 是字面量：直接替换
-        - text 是连线：链上只有一个文本叶子就注入叶子（拼接链得以保留）
-        - 链上有多个叶子又没标记：退回覆盖编码节点，并警告（提示词能进，但拼接链被旁路）
+        只认两条确定性规则，不做任何猜测：
+
+        - text 是字面量：这个编码节点自己就是唯一的输入框，直接替换；
+        - text 是连线、链上只有一个文本框：注入那个框（拼接链天然保留）；
+        - text 是连线、链上有多个文本框：**只认标题里写了 {{prompt}} 的那个**，
+          一个都没有就直接报错。
+
+        为什么不做「取空框 / 取最长」这类兜底：猜错时提示词会被悄悄换掉，
+        图和源头不一致却不报错，比直接失败难查得多。多个输入框属于工作流的
+        设计问题，应该在 ComfyUI 里把「哪个框收用户输入」标清楚来解决。
         """
         ent = prompt[cid]
         cur = ent['inputs'].get('text')
@@ -513,18 +533,25 @@ class _Converter:
         if not isinstance(cur, list):
             ent['inputs']['text'] = ph
             return cid
-        leaves = [l for l in self._text_leaves(prompt, ent) if '{{' not in (l[2] or '')]
+        leaves = self._text_leaves(prompt, ent)
+        if any('{{' in (txt or '') for _n, _f, txt in leaves):
+            return None                      # 链上已经有作者写好的占位符，别再塞一个
         if len(leaves) == 1:
             nid, field, _txt = leaves[0]
             prompt[nid]['inputs'][field] = ph
             return nid
-        if len(leaves) > 1:
-            self.warnings.append(
-                '提示词链上挂着 %d 个文本节点（%s），%s 只能落在编码节点 #%s 上，'
-                '上游拼接链会被旁路；想保留就在真正的源头节点标题里写上 %s'
-                % (len(leaves), '、'.join('#' + x[0] for x in leaves), ph, cid, ph))
-        ent['inputs']['text'] = ph
-        return cid
+        if not leaves:
+            raise ConvertError(
+                '正向提示词接的是连线，但沿着链找不到能写入的文本框：'
+                '#%s(%s).text ← #%s。请把提示词直接写在编码节点上，'
+                '或在链末端接一个文本节点（CR Prompt Text 之类）后重新保存工作流'
+                % (cid, ent['class_type'], cur[0]))
+        raise ConvertError(
+            '正向提示词链上挂着 %d 个文本框，转换器不猜该写哪一个：%s。'
+            '请在「真正接收用户输入」的那个框的标题里加上 %s'
+            '（例如标题改成「画面描述 · %s」），在 ComfyUI 里重新保存后再拉取。'
+            '其余文本框会原样保留工作流里写死的词，不需要改'
+            % (len(leaves), self._describe_leaves(prompt, leaves), ph, ph))
 
     # ---------- 占位符 ----------
     def _trace(self, src, kind, max_hops=10):
@@ -680,6 +707,14 @@ class _Converter:
             if ph not in PLACEHOLDERS:
                 continue
             for nid, field in targets:
+                old = (prompt[nid]['inputs'] or {}).get(field)
+                if isinstance(old, list):
+                    # 标记打在编码节点自己身上，会把上游拼接链剪断——提醒一句，
+                    # 因为这不是「标记输入框」，而是「不要那条链了」
+                    self.warnings.append(
+                        '节点 #%s 的标题里写了 {{%s}}，但它的文本框接的是连线（来自 #%s），'
+                        '注入会切断这条链；想保留上游拼接，请把标记写在链末端的文本框标题上'
+                        % (nid, ph, old[0]))
                 prompt[nid]['inputs'][field] = '{{%s}}' % ph
             bound.append('正向提示词' if ph == 'prompt' else ph)
 
