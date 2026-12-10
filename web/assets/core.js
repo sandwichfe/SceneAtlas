@@ -597,23 +597,31 @@ function bindSizePicker({ tierBox, ratioBox, wIn, hIn }) {
 }
 
 /* ============ 弹窗 ============ */
+/* opts.locked = true：强制弹窗。点遮罩、按 Esc、右上角 × 都关不掉，只能点底部的按钮。
+   设置框用它——里面一堆输入框是「改了还没保存」的状态，误点空白就整屏改动全丢，
+   所以只留「取消 / 保存」两条出口（取消自己会丢，那是明说的）。 */
 let modalStack = [];
-function openModal(title, html, buttons = [], size) {
-  const mask = el('div', 'modal-mask');
+function openModal(title, html, buttons = [], size, opts = {}) {
+  const locked = !!opts.locked;
+  const mask = el('div', 'modal-mask' + (locked ? ' locked' : ''));
   const box = el('div', 'modal' + (size ? ' ' + size : ''));
   box.innerHTML = `
-    <div class="modal-head"><h3>${esc(title)}</h3><button class="icon-btn" data-x aria-label="关闭">×</button></div>
+    <div class="modal-head"><h3>${esc(title)}</h3>${locked ? '' : '<button class="icon-btn" data-x aria-label="关闭">×</button>'}</div>
     <div class="modal-body">${html}</div>
     <div class="modal-foot"></div>`;
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', locked ? 'true' : 'false');
   const foot = box.querySelector('.modal-foot');
   buttons.forEach(b => {
     const btn = el('button', 'btn' + (b.danger ? ' danger' : b.primary ? ' primary' : ' ghost'), esc(b.text));
     btn.onclick = () => b.act(box);
     foot.appendChild(btn);
   });
-  box.querySelector('[data-x]').onclick = () => closeModal();
+  const xBtn = box.querySelector('[data-x]');
+  if (xBtn) xBtn.onclick = () => closeModal();
   mask.appendChild(box);
-  mask.onclick = e => { if (e.target === mask) closeModal(); };
+  // 强制弹窗不给「点空白关闭」这条路：遮罩上什么都不绑
+  if (!locked) mask.onclick = e => { if (e.target === mask) closeModal(); };
   $('#modalRoot').appendChild(mask);
   modalStack.push(mask);
   document.addEventListener('keydown', escClose);
@@ -623,11 +631,26 @@ function escClose(e) {
   if (e.key !== 'Escape') return;
   // 大图预览盖在弹窗上时，Esc 只关预览，别顺手把底下的弹窗也关掉
   if (document.querySelector('.img-preview')) return;
+  // 栈顶是强制弹窗时 Esc 不生效；底下的普通弹窗更不能顺带关掉
+  const top = modalStack[modalStack.length - 1];
+  if (top && top.classList.contains('locked')) return;
   closeModal();
 }
-function closeModal() {
-  const m = modalStack.pop();
-  if (m) m.remove();
+/* 关弹窗：不传参就关最上面那层（Esc / × 用）；传了元素就只关它自己那层——
+   按钮的 act 一律收到自己的 box，这样即使下面还叠着一层（设置 → 模板库），
+   点「保存」关掉的也是设置自己，不会把别人的弹窗顺手收掉。 */
+function closeModal(node) {
+  let mask = null;
+  if (node && node.nodeType === 1) {
+    mask = node.classList.contains('modal-mask') ? node : (node.closest ? node.closest('.modal-mask') : null);
+  }
+  if (mask && modalStack.indexOf(mask) >= 0) {
+    modalStack.splice(modalStack.indexOf(mask), 1);
+    mask.remove();
+  } else {
+    mask = modalStack.pop();
+    if (mask) mask.remove();
+  }
   if (!modalStack.length) document.removeEventListener('keydown', escClose);
 }
 /* 一次收掉整摞弹窗：从角色库点进出场片段后跳原文，那层也别留着挡视线 */

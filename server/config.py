@@ -68,8 +68,11 @@ DEFAULT_SETTINGS = {
         'scheduler': 'karras',
         'negative': STYLE_PRESETS['film']['negative'],
         # 当前生效的工作流模板；下面的 workflows 是模板库（{名字: JSON}），
-        # 「自定义出图」可以按名字挑一份，出图时整份替换掉这里的默认模板
+        # 「自定义出图」可以按名字挑一份，出图时整份替换掉这里的默认模板。
+        # activeWorkflow 记「当前生效的是库里哪一份」（设置页显示 / 判断有没有被手改），
+        # 空串表示这份是手填的、不来自模板库
         'workflow': comfy.DEFAULT_WORKFLOW,
+        'activeWorkflow': '',
         'workflows': {},
         'openai': {'baseUrl': '', 'apiKey': '', 'model': '', 'size': '1024x1024'},
     },
