@@ -109,6 +109,8 @@ const API = (() => {
     // ComfyUI 里保存的工作流：列出来 + 拉一份转成 API 格式
     comfyWorkflows: (url, headers) => call('/api/comfy/workflows' + comfyQuery(url, headers)),
     comfyPullWorkflow: (cfg) => call('/api/comfy/workflow', JSON_OPTS('POST', cfg)),
+    // 转换口径版本：模板来源里记的比它小 = 按老口径转的，提示重拉一份
+    comfyConvVersion: () => call('/api/comfy/convert-version'),
 
     uploadCharRef: async (charId, blob) => {
       const fd = new FormData();

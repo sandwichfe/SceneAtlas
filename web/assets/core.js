@@ -513,7 +513,9 @@ async function copyText(text) {
 /* ---- 尺寸档位 / 画面比例：设置页与「自定义出图」共用 ----
    按「总像素面积」换算，不按长边算——比例越极端，长边折算掉的像素越多，画质越差。
    1K≈1MP、2K≈2MP、4K≈4MP；基准用 SDXL 常用桶（Flux / Krea 同为 1MP 训练桶），
-   换档时按面积等比缩放边长，再一律对齐到 64 的倍数（非 64 倍数易出构图异常、边缘重复、人物被裁）。
+   换档时按面积等比缩放边长，档位算出来的值对齐到 64（这些桶本来就按 64 排的）。
+   手填 / 模板带过来的宽高只对齐 8：潜在空间按 8 分块就够跑，按 64 钳会把
+   模板里的 1088×1928 偷偷改成 1088×1920。
    只是帮用户算数，宽高仍是那两个输入框说了算；手改宽高后 chip 会按实际值重新点亮。 */
 const SIZE_BASE = {
   '1:1': [1024, 1024],
@@ -523,9 +525,13 @@ const SIZE_BASE = {
   '21:9': [1536, 640],
 };
 const SIZE_RATIOS = Object.keys(SIZE_BASE);   // 比例 chip 的顺序就按这个来
+// 档位换算用的对齐：按 64 取整，出来的正好是 SDXL / Flux 常用的那些桶
 const snap64 = v => Math.max(64, Math.round(v / 64) * 64);
-// 宽高统一钳在 256-2048 并补齐 64 的倍数，和后端 _custom_opts 的口径一致
-const clampSize = (v, dflt) => Math.min(2048, Math.max(256, snap64(+v || dflt)));
+// 用户填 / 模板带过来的宽高只对齐 8：GPU 侧的潜在空间按 8 分块，8 的倍数都能跑。
+// 以前按 64 对齐会把模板默认的 1088×1928 改成 1088×1920——尺寸、比例都不是作者定的那个了
+const snap8 = v => Math.max(8, Math.round(v / 8) * 8);
+// 宽高统一钳在 256-2048 并补齐 8 的倍数，和后端 _custom_opts 的口径一致
+const clampSize = (v, dflt) => Math.min(2048, Math.max(256, snap8(+v || dflt)));
 const ratioVal = key => {
   const p = key.split(':');
   return (+p[0] || 1) / (+p[1] || 1);

@@ -928,8 +928,36 @@ def save_char_scan(items, samples, segments=0, guessed=0, bid=None):
 
 # ---------------- images ----------------
 
+def _real_ext(path):
+    """读文件头认真实格式（png / jpg / webp），认不出返回空串。
+
+    只在「索引里没记 format」的老图上用：早年一律按 .png 落盘，
+    其中一些其实是 JPEG，下载时按 .png 存下来就打不开了。
+    """
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(12)
+    except OSError:
+        return ''
+    if head[:3] == b'\xff\xd8\xff':
+        return 'jpg'
+    if head[:8] == b'\x89PNG\r\n\x1a\n':
+        return 'png'
+    if head[:4] == b'RIFF' and head[8:12] == b'WEBP':
+        return 'webp'
+    return ''
+
+
 def image_out(r, url_prefix='/api/images'):
     keys = r.keys()
+    meta = _loads(r['meta'], {})
+    name = (r['path'] if 'path' in keys else '') or ''
+    # 下载时按真实格式给扩展名：新图落盘时就按文件头存了对应后缀、meta 里也记了 format；
+    # 老图（一律 .png 存下来的）这里读一次文件头认回来，别把 JPG 当 PNG 让用户存
+    ext = (meta.get('format') if isinstance(meta, dict) else '') or ''
+    if not ext:
+        ext = _real_ext(os.path.join(IMG_DIR, os.path.basename(name))) if name else ''
+    ext = ext or os.path.splitext(name)[1].lstrip('.').lower() or 'png'
     return {
         'id': r['id'], 'sceneId': r['scene_id'], 'chapterId': r['chapter_id'],
         'snipId': r['snip_id'] if 'snip_id' in keys else None,
@@ -937,7 +965,8 @@ def image_out(r, url_prefix='/api/images'):
         'kind': r['kind'] if 'kind' in keys and r['kind'] else 'scene',
         'prompt': r['prompt'] or '', 'seed': r['seed'] or 0,
         'createdAt': r['created_at'] or 0,
-        'meta': _loads(r['meta'], {}),
+        'meta': meta,
+        'ext': ext,
         'url': '%s/%s/file' % (url_prefix, r['id']),
         'thumbUrl': '%s/%s/thumb' % (url_prefix, r['id']),
     }

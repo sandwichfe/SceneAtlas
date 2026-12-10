@@ -79,10 +79,15 @@ function mount(root) {
           </div>
         </div>
         <div class="pl-pop-row">
-          <div class="mfield"><label>宽</label><input id="plW" type="number" step="64"></div>
-          <div class="mfield"><label>高</label><input id="plH" type="number" step="64"></div>
+          <div class="mfield"><label>宽</label><input id="plW" type="number" step="8"></div>
+          <div class="mfield"><label>高</label><input id="plH" type="number" step="8"></div>
         </div>
-        <p class="pl-size-note">宽高按 64 对齐，范围 256–2048；改完自动重算档位。</p>
+        <div class="pl-pop-row">
+          <div class="mfield"><label>种子 · 多段工作流</label>
+            <div class="chip-picker" id="plSeedMode"><button class="chip" data-seed="first">只换主段</button><button class="chip" data-seed="same">全段同种子</button></div>
+          </div>
+        </div>
+        <p class="pl-size-note">宽高按 8 对齐，范围 256–2048；改完自动重算档位。种子「只换主段」= 后面细化 / 放大段沿用模板里的种子，和 ComfyUI 里一致。</p>
       </div>
     </div>
     </div>
@@ -220,6 +225,8 @@ function mount(root) {
       scheduler: d.scheduler || p.scheduler || '',
       ratio: p.ratio || '',
       wfName: wfLibNow()[p.workflowName] ? p.workflowName : '',
+      // 重跑同一张时种子模式也跟着原样还原，不然「全段同种子」出的图再跑就变了一张
+      seedMode: p.seedMode === 'same' ? 'same' : 'first',
     };
   }
   // 出图数量：一次提交连着出几张，同一份提示词、逐张换种子；和尺寸一样记在浏览器里
@@ -232,18 +239,37 @@ function mount(root) {
   countBox.querySelectorAll('[data-count]').forEach(b => {
     b.onclick = () => { plCount = +b.dataset.count; markCount(); rememberOpts(); };
   });
+  // 种子模式：多段工作流只换主段（默认，和 ComfyUI 里各段独立种子一致）还是全段同种子。
+  // 从前端一路带到 opts.seedMode，worker 组装完图再按它落种子
+  const seedModeBox = m.querySelector('#plSeedMode');
+  let plSeedMode = (plOpts.seedMode || (APP.settings.image || {}).seedMode) === 'same' ? 'same' : 'first';
+  function markSeedMode() {
+    seedModeBox.querySelectorAll('[data-seed]').forEach(b => b.classList.toggle('on', b.dataset.seed === plSeedMode));
+  }
+  seedModeBox.querySelectorAll('[data-seed]').forEach(b => {
+    b.onclick = () => {
+      if (plSeedMode === b.dataset.seed) return;
+      plSeedMode = b.dataset.seed;
+      markSeedMode();
+      rememberOpts();
+      toast(plSeedMode === 'same' ? '种子：全段同种子（换种子整张重来）' : '种子：只换主段（后续段用模板原值）', 'ok');
+    };
+  });
   function rememberOpts() {
     plOpts.width = +wIn.value || 0;
     plOpts.height = +hIn.value || 0;
     plOpts.wf = plWf;
     plOpts.count = plCount;
+    plOpts.seedMode = plSeedMode;
     try {
       localStorage.setItem(PL_KEY, JSON.stringify({
         width: plOpts.width, height: plOpts.height, wf: plOpts.wf, count: plOpts.count,
+        seedMode: plOpts.seedMode,
       }));
     } catch (e) { /* 隐私模式下写不进去，忽略 */ }
   }
   markCount();
+  markSeedMode();
   [wIn, hIn].forEach(el => el.addEventListener('change', rememberOpts));
 
   /* ---------- 参数条 / 浮层 / 宽高对齐 / 提示词历史 ---------- */
@@ -377,7 +403,7 @@ function mount(root) {
     openPop(wfMenu, wfBtn, paramBar);
   };
 
-  // 宽高失焦就对齐到 64 并钳进范围：别等点「出图」才悄悄把 5000 改成 2048
+  // 宽高失焦就对齐到 8 并钳进范围：别等点「出图」才悄悄把 5000 改成 2048
   [wIn, hIn].forEach(el => el.addEventListener('blur', () => {
     const v = clampSize(el.value, el === wIn ? 1024 : 576);
     if (String(v) !== el.value) el.value = v;
@@ -498,11 +524,12 @@ function mount(root) {
     const p = (im && im.meta && im.meta.params) || {};
     return safeFilePart(p.workflowName) || '默认模板';
   }
-  // no 从 1 起：只有一批多张时才传，单张保持「模板_年月日_时分秒.png」
+  // no 从 1 起：只有一批多张时才传，单张保持「模板_年月日_时分秒.png」。
+  // 扩展名按图片真实格式来（模板末端存图节点可能是 JPG），别一律 .png
   function downloadImg(im, no, stamp) {
     const a = document.createElement('a');
     a.href = im.url;
-    a.download = `${wfNameOf(im)}_${stamp || fileStamp()}${no ? '_' + no : ''}.png`;
+    a.download = `${wfNameOf(im)}_${stamp || fileStamp()}${no ? '_' + no : ''}.${(im.ext || 'png')}`;
     a.click();
   }
 
@@ -1707,6 +1734,8 @@ function mount(root) {
       // 只用于历史回看：当时选的模板名与画面比例（出图本身不读这两项）
       wfName: plWf,
       ratio: litRatio(),
+      // 种子模式：只换主段 / 全段同种子（worker 组装完图后按它落种子）
+      seedMode: plSeedMode,
     };
     if (!await submitTask(p, opts, genBtn)) return;   // 提交失败：提示词留着，别清
     promptBox.value = '';                             // 提交完就清空，接着写下一条

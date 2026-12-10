@@ -85,7 +85,7 @@ def _apply_job_opts(img_cfg, opts):
             img_cfg[key] = int(opts[key])
     if opts.get('cfg'):
         img_cfg['cfg'] = float(opts['cfg'])
-    for key in ('ckpt', 'sampler', 'scheduler', 'workflow'):
+    for key in ('ckpt', 'sampler', 'scheduler', 'workflow', 'seedMode'):
         if opts.get(key):
             img_cfg[key] = opts[key]
     if opts.get('width') or opts.get('height'):
@@ -104,6 +104,27 @@ def _job_count(job_opts):
     return max(1, min(8, n))
 
 
+def _img_ext(data):
+    """按文件头认真实格式，返回扩展名（不带点）。
+
+    ComfyUI 的末端存图节点不一定是 PNG（BatchImageSaverCN 这类出的是 JPEG，
+    文件头 ffd8ffe0）。以前一律按 .png 落盘、按 image/png 返回，浏览器另存下来
+    就是一张「扩展名是 png、其实是 jpg」的图，双击可能打不开、看图软件也认错。
+    """
+    head = (data or b'')[:16]
+    if head[:8] == b'\x89PNG\r\n\x1a\n':
+        return 'png'
+    if head[:3] == b'\xff\xd8\xff':
+        return 'jpg'
+    if head[:4] == b'RIFF' and head[8:12] == b'WEBP':
+        return 'webp'
+    if head[:6] in (b'GIF87a', b'GIF89a'):
+        return 'gif'
+    if head[:2] == b'BM':
+        return 'bmp'
+    return 'png'
+
+
 def _store_image(job, data, seed_used, meta):
     """一张出好的图落盘入库，返回 (图片 id, 文件名)。
 
@@ -112,17 +133,20 @@ def _store_image(job, data, seed_used, meta):
     代价是中途失败 / 取消时已出的图会留在历史里，不再整批回滚。
     """
     iid = db.new_id('img')
-    fname = iid + '.png'
+    ext = _img_ext(data)                 # 扩展名跟着真实格式走，别一股脑 .png
+    fname = iid + '.' + ext
     path = os.path.join(db.IMG_DIR, fname)
     with open(path, 'wb') as f:
         f.write(data)
     thumb = iid + '.jpg'
     save_thumb(path, os.path.join(db.THUMB_DIR, thumb))
 
-    # 三种图只差挂载位置，先拼公共字段，再按 kind 补上归属
+    # 三种图只差挂载位置，先拼公共字段，再按 kind 补上归属。
+    # meta.format 记真实格式：历史/下载都按它来，别再靠扩展名猜
     rec = {'id': iid, 'path': fname, 'thumb_path': thumb, 'kind': 'scene',
            'chapter_id': None, 'scene_id': None, 'snip_id': None,
-           'prompt': job['prompt'], 'seed': seed_used, 'meta': meta}
+           'prompt': job['prompt'], 'seed': seed_used,
+           'meta': dict(meta or {}, format=ext)}
     if job.get('kind') == 'snip' and job.get('snipId'):
         # 原文选段配图：只挂 images.snip_id，不碰 scenes，两套图互不影响
         snip = db.get_snip(job['snipId'])
@@ -268,6 +292,21 @@ async def run_job(job):
                 # 多段式工作流换底模时会有多个 loader，按节点顺序列出来。
                 stages = wf2api.model_files(wf)
                 img_params = dict(params)
+                # 种子：模板里的 {{seed}} 只落在主段上，后续段（细化 / 放大）按模式决定
+                # 改不改。全段同种子会把 ComfyUI 里「各段独立种子」那层关系一起改掉。
+                seed_mode = (jopts.get('seedMode') or img_cfg.get('seedMode') or 'first')
+                seeds = wf2api.assign_seeds(wf, seed_used, seed_mode)
+                img_params['seedMode'] = seeds['mode']
+                if seeds['total'] > 1:
+                    img_params['seedStages'] = seeds['slots'] + seeds['fixed']
+                if idx == 0 and seeds['total'] > 1:
+                    if seeds['mode'] == 'same':
+                        note('种子：全段同种子 %s（共 %d 段）' % (seed_used, seeds['total']))
+                    else:
+                        note('种子：只换主段 %s，后面 %d 段保持模板原值（%s）'
+                             % (seed_used, seeds['total'] - seeds['set'],
+                                '、'.join('%s段 %s' % (s['stage'], s['value'])
+                                         for s in seeds['fixed'])))
                 if stages:
                     img_params['ckpt'] = ' + '.join(dict.fromkeys(s['value'] for s in stages))
                     img_params['ckptFrom'] = 'workflow'

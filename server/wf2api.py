@@ -62,6 +62,12 @@ OUTPUT_TYPES = {'SaveImage', 'BatchImageSaverCN', 'Image Save'}
 # 接口开放的占位符。想多开一个（比如想能换底模），把名字加进来即可，
 # 下面各个绑定分支已经按名字 gate 好了。
 PLACEHOLDERS = ('prompt', 'width', 'height', 'steps', 'cfg', 'seed')
+
+# 转换口径版本：占位符怎么绑、输出里放什么变了就 +1。
+# 前端把拉取时的版本记进模板来源里，比当前值小的标「旧版转换」，提示重新拉——
+# 否则转换逻辑改了，模板还是老口径，用户看着「已最新」却永远享受不到修正。
+#   1 → 2：种子只绑主段（不再全段同种子）、后续段原值记进 defaults.seedStages
+CONVERT_VERSION = 2
 # 文本类节点里可能存放字面量的字段名
 TEXT_FIELDS = ('prompt', 'text', 'string', 'value')
 
@@ -581,30 +587,9 @@ class _Converter:
     def _seed_owner(self, prompt, src, max_hops=4):
         """种子是连线来的（SeedNode / 种子拼接节点）时，找到真正存种子的那个节点。
 
-        返回 (node_id, field)：直接把 {{seed}} 写到源头节点上，
-        而不是把采样器的 seed 输入改成字符串 —— 那样会把这根线剪掉、留下孤儿节点。
+        转换时和出图前都按同一套口径找，见模块级的 seed_owner()。
         """
-        cur = src
-        seen = set()
-        while isinstance(cur, list) and len(cur) == 2 and len(seen) < max_hops:
-            nid = str(cur[0])
-            if nid in seen:
-                break
-            seen.add(nid)
-            ent = prompt.get(nid)
-            if not ent:
-                break
-            ins = ent.get('inputs') or {}
-            for key in ('seed', 'noise_seed'):
-                if key in ins:
-                    return (nid, key)
-            nxt = None
-            for v in ins.values():
-                if isinstance(v, list) and len(v) == 2:
-                    nxt = v
-                    break
-            cur = nxt
-        return None
+        return seed_owner(prompt, src, max_hops)
 
     def _linked_size(self, node, prompt):
         """宽高被 ResolutionSelector 这类节点算出来时，把真实像素算出来。"""
@@ -718,32 +703,39 @@ class _Converter:
                 prompt[nid]['inputs'][field] = '{{%s}}' % ph
             bound.append('正向提示词' if ph == 'prompt' else ph)
 
-        # --- 2) 种子 / 底模（默认不开放） ---
+        # --- 2) 种子：只绑主段 ---
+        # 三段式工作流在 ComfyUI 里各段的种子是各自独立的（主段变了、细节段的噪声仍是原值）。
+        # 以前把 {{seed}} 写进所有采样器，客户端一个种子就同时改了全段，出图必然和源头不同；
+        # 后续段的种子保持原值，出图时由 assign_seeds() 按用户选的模式决定改不改。
         if 'seed' in PLACEHOLDERS:
-            touched = set()
-            for nid, _node in samplers:
+            seen_targets = set()      # 多个采样器共用一个种子节点时，只记一次
+            for i, (nid, _node) in enumerate(order):
                 ent = prompt[str(nid)]
                 for key in ('seed', 'noise_seed'):
                     if key not in ent['inputs']:
                         continue
                     val = ent['inputs'][key]
                     if isinstance(val, list):
-                        owner = self._seed_owner(prompt, val)
-                        if owner:
-                            oid, ofield = owner
-                            _old = prompt[oid]['inputs'][ofield]
-                            if isinstance(_old, (int, float)):
-                                defaults['seed'] = int(_old)
-                            prompt[oid]['inputs'][ofield] = '{{seed}}'
-                            if oid not in touched:
-                                touched.add(oid)
-                                bound.append('种子')
-                        # 找不到源头就保持原样（宁可固定，也不剪断连线）
+                        target = self._seed_owner(prompt, val)
+                        if target is None:
+                            # 找不到源头就保持原样（宁可固定，也不剪断连线）
+                            break
                     else:
-                        if isinstance(val, (int, float)):
-                            defaults['seed'] = int(val)
-                        ent['inputs'][key] = '{{seed}}'
+                        target = (str(nid), key)
+                    if target in seen_targets:
+                        break
+                    seen_targets.add(target)
+                    old = prompt[target[0]]['inputs'][target[1]]
+                    old_n = int(old) if isinstance(old, (int, float)) else None
+                    if i == 0:
+                        if old_n is not None:
+                            defaults['seed'] = old_n
+                        prompt[target[0]]['inputs'][target[1]] = '{{seed}}'
                         bound.append('种子')
+                    elif old_n is not None:
+                        defaults.setdefault('seedStages', []).append(
+                            {'node': target[0], 'field': target[1],
+                             'value': old_n, 'stage': i})
                     break
 
         if 'ckpt' in PLACEHOLDERS:
@@ -893,6 +885,118 @@ def model_files(prompt):
                 out.append({'node': str(nid), 'class_type': ent.get('class_type') or '',
                             'field': field, 'value': val})
     return out
+
+
+def seed_owner(prompt, src, max_hops=4):
+    """顺着种子连线找真正存种子的那个节点，返回 (node_id, field)，找不到就是 None。
+
+    种子可能来自 SeedNode / rgthree 的 Seed / 种子拼接节点：直接改采样器的 seed 输入
+    会把这根线剪掉、留下孤儿节点，所以要落到链路上那个带 seed 字段的节点上。
+    """
+    cur = src
+    seen = set()
+    while isinstance(cur, list) and len(cur) == 2 and len(seen) < max_hops:
+        nid = str(cur[0])
+        if nid in seen:
+            break
+        seen.add(nid)
+        ent = prompt.get(nid)
+        if not ent:
+            break
+        ins = ent.get('inputs') or {}
+        for key in ('seed', 'noise_seed'):
+            if key in ins:
+                return (nid, key)
+        nxt = None
+        for v in ins.values():
+            if isinstance(v, list) and len(v) == 2:
+                nxt = v
+                break
+        cur = nxt
+    return None
+
+
+def _stage_samplers(prompt):
+    """按「出图段」给采样器排序：从空潜变量起步的那个（主段）在最前。
+
+    API 格式里没有画布顺序，只能按连接关系认：latent 往上追到 EmptyLatent*
+    的那个就是第一段（主段），其余按出现顺序跟在后面。
+    """
+    samplers = [str(nid) for nid, n in (prompt or {}).items()
+                if isinstance(n, dict) and n.get('class_type') in SAMPLER_TYPES]
+    if not samplers:
+        return []
+
+    def from_empty(nid):
+        cur = ((prompt.get(nid) or {}).get('inputs') or {}).get('latent_image')
+        for _ in range(8):
+            if not (isinstance(cur, list) and len(cur) == 2):
+                return False
+            src = prompt.get(str(cur[0])) or {}
+            cls = str(src.get('class_type') or '')
+            if cls in SIZE_NODE_TYPES or cls.startswith('Empty'):
+                return True
+            ins = src.get('inputs') or {}
+            cur = ins.get('samples') or ins.get('latent_image') or ins.get('latent')
+        return False
+
+    base = next((nid for nid in samplers if from_empty(nid)), samplers[0])
+    return [base] + [nid for nid in samplers if nid != base]
+
+
+def seed_slots(prompt):
+    """模板里所有能改的种子位置，按段排序、去重：[{'node','field','stage'}]。
+
+    下标 0 就是主段（空潜变量那一段），后面的 stage 越大越靠后（细化 / 放大）。
+    """
+    slots = []
+    seen = set()
+    for i, nid in enumerate(_stage_samplers(prompt)):
+        ins = ((prompt.get(nid) or {}).get('inputs') or {})
+        for key in ('seed', 'noise_seed'):
+            if key not in ins:
+                continue
+            val = ins[key]
+            own = seed_owner(prompt, val) if isinstance(val, list) else (nid, key)
+            if not own or own in seen:
+                break
+            seen.add(own)
+            slots.append({'node': own[0], 'field': own[1], 'stage': i})
+            break
+    return slots
+
+
+def assign_seeds(prompt, seed, mode='first'):
+    """把这次的种子写进组装好的接口图，返回实际改了哪些位置。
+
+    mode='first'（默认）：只换主段的种子，后续段保留模板里的原值——ComfyUI 里
+    多段式工作流本来就是各段独立种子，全段同种子会把「主段变化、细节段固定」这层
+    关系一起改掉，和源头那一次出的图对不上。
+    mode='same'：所有段共用一个种子，想要「换一个种子整张重来」时用。
+
+    {{seed}} 占位符在 build_workflow 时已经填过主段，这里再写一遍是幂等的；
+    真正起作用的是后续段：只有 same 模式才会去动它们。
+    """
+    slots = seed_slots(prompt)
+    picked = slots if mode == 'same' else slots[:1]
+    done = []
+    for sl in picked:
+        ent = prompt.get(sl['node'])
+        if not isinstance(ent, dict):
+            continue
+        ins = ent.setdefault('inputs', {})
+        try:
+            ins[sl['field']] = int(seed)
+        except (TypeError, ValueError):
+            continue
+        done.append({'node': sl['node'], 'field': sl['field'], 'stage': sl['stage'],
+                     'value': ins[sl['field']]})
+    moved = {(d['node'], d['field']) for d in done}
+    return {'mode': 'same' if mode == 'same' else 'first',
+            'set': len(done), 'total': len(slots), 'slots': done,
+            'fixed': [{'node': s['node'], 'field': s['field'], 'stage': s['stage'], 'value': (
+                (prompt.get(s['node']) or {}).get('inputs') or {}).get(s['field'])}
+                for s in slots if (s['node'], s['field']) not in moved]}
 
 
 def convert(graph, object_info, bind=True):

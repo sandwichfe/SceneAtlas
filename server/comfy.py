@@ -365,8 +365,30 @@ async def upload_image(url, data: bytes, filename: str, headers=None) -> str:
     return (d['subfolder'] + '/' + d['name']) if d.get('subfolder') else d['name']
 
 
+_CTRL_ESC = {'\n': '\\n', '\r': '\\r', '\t': '\\t', '\b': '\\b', '\f': '\\f'}
+
+
 def _esc(v):
-    return str(v).replace('\\', '\\\\').replace('"', '\\"').replace('\r', ' ').replace('\n', ' ')
+    """把值转义成能塞进 JSON 字符串字面量的样子。
+
+    只转义 JSON 语法真正要求的字符：反斜杠、双引号、控制字符。
+    换行必须写成 \\n（转义后仍是 JSON 里的一个换行），别换成空格——
+    ComfyUI 的文本节点接受多行，压成一行会把标签之间的分隔、换行留白一起吞掉，
+    生成出来的构图和源头那次就对不上了。
+    """
+    out = []
+    for ch in str(v):
+        if ch == '\\':
+            out.append('\\\\')
+        elif ch == '"':
+            out.append('\\"')
+        elif ch in _CTRL_ESC:
+            out.append(_CTRL_ESC[ch])
+        elif ch < ' ' or ch == '\x7f':
+            out.append('\\u%04x' % ord(ch))
+        else:
+            out.append(ch)
+    return ''.join(out)
 
 
 # 模板里被当成字符串塞进来的数字：转成 JSON 数字再提交（编译一次，别在每层递归里重编）
@@ -453,7 +475,19 @@ async def wait_for(url, prompt_id, on_stage=None, timeout=600, headers=None):
     next_queue = 0.0          # /queue 只用来报进度，隔几秒问一次就够，不必跟着 /history 每秒打
     while True:
         if loop.time() - t0 > timeout:
-            raise ComfyError('等待出图超时')
+            # 超时不能只做到「不等了」：任务还留在 ComfyUI 那边继续跑、继续占显存，
+            # 排在后面的任务全被它堵着，而这边已经报失败——两边状态对不上，没人知道它还在跑。
+            # 和「取消」走同一套收尾：排队中的从队列删掉，正在跑的发 interrupt。
+            stopped = await cancel_prompt(url, prompt_id, headers)
+            mins = '%g' % round(timeout / 60.0, 1)
+            if stopped == 'pending':
+                raise ComfyError('等待出图超时（%s 分钟）：任务一直没轮到，已从 ComfyUI 队列里删掉'
+                                 % mins)
+            if stopped == 'running':
+                raise ComfyError('等待出图超时（%s 分钟）：ComfyUI 还在跑这个任务，已请求它中断；'
+                                 '要是显存没放开，去 ComfyUI 里再看一眼' % mins)
+            raise ComfyError('等待出图超时（%s 分钟）：ComfyUI 里已经找不到这个任务了'
+                             '（被手动中断过，或服务重启过）' % mins)
         r = await _call('GET', url, '/history/' + prompt_id, headers, timeout=15, quiet=True)
         r.raise_for_status()   # 401/403 之类直接抛出来，别在 json 解析处报个看不懂的错
         h = r.json()
@@ -537,6 +571,27 @@ async def interrupt(url, headers=None):
         await _call('POST', url, '/interrupt', headers, timeout=10)
     except Exception:
         pass
+
+
+async def cancel_prompt(url, prompt_id, headers=None):
+    """在 ComfyUI 侧收掉一个任务，返回 'pending' / 'running' / ''（没找到）。
+
+    顺序有讲究：先看它是不是还在排队，排队中的用 /queue delete 干净摘掉；
+    只有它确实在跑才 interrupt——倒过来先 interrupt 会是「停掉别人正在跑的那个，
+    我们的还在队列里排着」，越弄越乱。超时和手动取消都走这里。
+    """
+    running, pending = await queue_state(url, headers)
+    if prompt_id in pending:
+        try:
+            await _call('POST', url, '/queue', headers, timeout=10,
+                        json={'delete': [prompt_id]})
+        except Exception:
+            return ''
+        return 'pending'
+    if prompt_id in running:
+        await interrupt(url, headers)
+        return 'running'
+    return ''
 
 
 def friendly_net_error(err, url, label='ComfyUI'):

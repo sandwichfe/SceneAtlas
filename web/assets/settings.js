@@ -38,6 +38,8 @@ function openSettings() {
     sampler: s.image.sampler || '',
     scheduler: s.image.scheduler || '',
     negative: s.image.negative || '',
+    // 种子模式：多段工作流只换主段，还是全段同种子（和树里各段独立种子对齐）
+    seedMode: s.image.seedMode === 'same' ? 'same' : 'first',
     comfyHeaders: JSON.parse(JSON.stringify(s.image.comfyHeaders || {})),
   };
   // 提示词字段与输入框 id 的对照表：保存和「恢复默认」共用
@@ -229,6 +231,7 @@ function openSettings() {
       s.image.cfg = imgParams.cfg || 7;
       s.image.sampler = imgParams.sampler.trim();
       s.image.scheduler = imgParams.scheduler.trim();
+      s.image.seedMode = imgParams.seedMode === 'same' ? 'same' : 'first';
       s.image.negative = imgParams.negative;
       // 画风：把表单里的三段词存回当前画风，再整体下发；后端保存时会按 stylePreset 重算生效值
       s.stylePreset = m.querySelector('#setStylePreset').value;
@@ -340,6 +343,7 @@ function openSettings() {
     if (imgParams.sampler) {
       bits.push(imgParams.scheduler ? `${imgParams.sampler} / ${imgParams.scheduler}` : imgParams.sampler);
     }
+    bits.push(imgParams.seedMode === 'same' ? '种子全段同' : '种子只换主段');
     const hdrN = Object.keys(imgParams.comfyHeaders).length;
     if (hdrN) bits.push(`${hdrN} 条请求头`);
     paramSum.textContent = bits.join(' · ');
@@ -362,8 +366,8 @@ function openSettings() {
         </div>
       </div>
       <div class="mrow">
-        <div class="mfield"><label>宽</label><input id="ipW" type="number" step="64" value="${imgParams.width}"></div>
-        <div class="mfield"><label>高</label><input id="ipH" type="number" step="64" value="${imgParams.height}"></div>
+        <div class="mfield"><label>宽</label><input id="ipW" type="number" step="8" value="${imgParams.width}"></div>
+        <div class="mfield"><label>高</label><input id="ipH" type="number" step="8" value="${imgParams.height}"></div>
         <div class="mfield"><label>步数</label><input id="ipSteps" type="number" value="${imgParams.steps}"></div>
         <div class="mfield"><label>CFG</label><input id="ipCfg" type="number" step="0.5" value="${imgParams.cfg}"></div>
       </div>
@@ -371,8 +375,17 @@ function openSettings() {
         <div class="mfield"><label>采样器</label><input id="ipSampler" value="${esc(imgParams.sampler)}"></div>
         <div class="mfield"><label>调度器</label><input id="ipScheduler" value="${esc(imgParams.scheduler)}"></div>
       </div>
+      <div class="mrow">
+        <div class="mfield"><label>种子 · 多段工作流怎么改</label>
+          <div class="chip-picker" id="ipSeedMode">
+            <button class="chip" data-seed="first">只换主段</button>
+            <button class="chip" data-seed="same">全段同种子</button>
+          </div>
+        </div>
+      </div>
       <div class="mfield"><label>负向提示词 · 随画风预设各存一份</label><textarea id="ipNeg" rows="3">${esc(imgParams.negative)}</textarea></div>
-      <div class="note">档位按总像素算：1K≈1MP、2K≈2MP、4K≈4MP；基准用 SDXL 常用桶（Flux / Krea 同为 1MP 训练桶，可直接用）。边长一律对齐 64 的倍数，否则 SD / SDXL / Flux 易出构图异常、边缘重复。4K 本地直出显存和耗时都吃紧，更适合当「放大目标」，实际生成建议 1K / 2K；9:16、21:9 这类极端比例构图不稳，先出一张试再批量。</div>
+      <div class="note">档位按总像素算：1K≈1MP、2K≈2MP、4K≈4MP；基准用 SDXL 常用桶（Flux / Krea 同为 1MP 训练桶，可直接用）。边长只对齐 8 的倍数——GPU 潜在空间按 8 分块，8 就是可用值；模板里写的 1088×1928 这类尺寸会原样保留，不再被改成 1920。4K 本地直出显存和耗时都吃紧，更适合当「放大目标」，实际生成建议 1K / 2K；9:16、21:9 这类极端比例构图不稳，先出一张试再批量。</div>
+      <div class="note">种子：「只换主段」= 每次只动第一段采样器，后续的细化 / 放大段用模板里原来的种子（和 ComfyUI 里各段独立种子一致，出图才和源头对得上）；「全段同种子」= 三段都换成同一个数，适合「换个种子整张重来」。</div>
     `, [{ text: '完成', primary: true, act: closeModal }]);
 
     const wIn = box.querySelector('#ipW');
@@ -382,6 +395,13 @@ function openSettings() {
     const samplerIn = box.querySelector('#ipSampler');
     const schedulerIn = box.querySelector('#ipScheduler');
     const negIn = box.querySelector('#ipNeg');
+    const seedBox = box.querySelector('#ipSeedMode');
+    const markSeed = () => seedBox.querySelectorAll('[data-seed]')
+      .forEach(b => b.classList.toggle('on', b.dataset.seed === imgParams.seedMode));
+    seedBox.querySelectorAll('[data-seed]').forEach(b => {
+      b.onclick = () => { imgParams.seedMode = b.dataset.seed; markSeed(); refreshParamSum(); };
+    });
+    markSeed();
     // 数字框留空时保留原值：别在打字中途把 1024 变成 0
     const numOr = (v, old) => (+v > 0 ? +v : old);
     function syncParams() {
@@ -405,9 +425,10 @@ function openSettings() {
     // 点档位 / 比例时宽高由 chip 自己算（不触发 input），冒泡到这里再收一次值
     ['#ipTier', '#ipRatio'].forEach(sel => box.querySelector(sel)
       .addEventListener('click', syncParams));
-    // 宽高失焦对齐 64 的倍数；只对齐不封顶，4K 档本来就会超过 2048
+    // 宽高失焦只对齐 8 的倍数（潜在空间按 8 分块），模板里的 1088×1928 这类值能原样留着；
+    // 只对齐不封顶，4K 档本来就会超过 2048
     [wIn, hIn].forEach(el => el.addEventListener('blur', () => {
-      const v = snap64(+el.value || (el === wIn ? imgParams.width : imgParams.height));
+      const v = snap8(+el.value || (el === wIn ? imgParams.width : imgParams.height));
       if (String(v) !== el.value) el.value = v;
       syncParams();
     }));
@@ -673,16 +694,19 @@ function openSettings() {
     };
   }
 
-  // 模板状态：没有来源 / 已最新 / 可更新 / 源头没了 / 本地改过 / 未检查
+  // 模板状态：没有来源 / 已最新 / 可更新 / 旧版转换 / 源头没了 / 本地改过 / 未检查
   const STATE = {
     local: { label: '无来源', cls: 'wf-tag', title: '没记录来源文件（早前存的或手改的），没法比对更新' },
     latest: { label: '已最新', cls: 'wf-tag ok', title: '和 ComfyUI 里那份一致' },
     stale: { label: '可更新', cls: 'wf-tag warn', title: 'ComfyUI 里这个文件改过了，点 ↻ 或「更新」拉新版' },
+    oldConv: { label: '旧版转换', cls: 'wf-tag warn', title: '这份是按老的转换口径存的（种子 / 提示词 / 尺寸的处理已经改了），点 ↻ 重新拉一次会按新口径重转，ComfyUI 里的工作流本身不用动' },
     missing: { label: '源头没了', cls: 'wf-tag warn', title: '来源文件在 ComfyUI 里找不到（改名 / 删了），只能重新同步' },
     edited: { label: '本地改过', cls: 'wf-tag', title: '在设置里改过内容，和 ComfyUI 里那份已经不同；批量更新不会覆盖它' },
     adopted: { label: '待确认', cls: 'wf-tag muted', title: '按同名文件认回了来源，但没比对过内容；点 ↻ 拉一次就记下指纹（会用 ComfyUI 里那份覆盖当前内容）' },
     unknown: { label: '未检查', cls: 'wf-tag muted', title: '点「检查更新」读 ComfyUI 的文件清单再比对' },
   };
+  // 当前转换口径版本：模板来源里记的比它小 → 旧版转换。拿不到就 0，不显示这类提示
+  let convVer = 0;
   // 清单读得到、而且用的还是同一个 ComfyUI 地址，比对结果才算数
   const listFresh = () => !!comfyAt && comfyUrlAt === m.querySelector('#setComfy').value.trim();
   function stateOf(name) {
@@ -692,9 +716,11 @@ function openSettings() {
     if (!src || !src.path) return STATE.local;
     if (src.localEdit) return STATE.edited;
     if (src.adopted) return STATE.adopted;
-    if (!listFresh()) return STATE.unknown;
+    const oldConv = !!convVer && +(src.convVersion || 0) !== convVer;
+    if (!listFresh()) return oldConv ? STATE.oldConv : STATE.unknown;
     const hit = comfyIndex.get(src.path);
     if (!hit) return STATE.missing;
+    if (oldConv) return STATE.oldConv;
     const sameSize = src.size == null || hit.size == null || +hit.size === +src.size;
     const sameMod = src.modified == null || hit.modified == null || +hit.modified === +src.modified;
     return (sameSize && sameMod) ? STATE.latest : STATE.stale;
@@ -707,10 +733,25 @@ function openSettings() {
   // 「当前生效」标着的这份，内容是不是被手改过（改了就别说它还是库里那份）
   const isDrifted = name => isActive(name) && wfLib[name]
     && wfTextOf(wfLib[name]).trim() !== (wfArea.value || '').trim();
-  // 能批量更新的：只有「源头改过」的。源头没了的（文件改名 / 删了）批量拉必然失败，
-  // 留给人在行上单点重试或重新同步；本地改过的更不该被批量盖掉。
-  const updatable = () => Object.keys(wfLib).filter(n => stateKey(n) === 'stale');
+  // 能批量更新的：源头改过的、以及按老口径转的（重拉只是重跑转换，不改工作流）。
+  // 源头没了的（文件改名 / 删了）批量拉必然失败，留给人在行上单点重试；
+  // 本地改过的更不该被批量盖掉。
+  const updatable = () => Object.keys(wfLib).filter(n => {
+    const k = stateKey(n);
+    return k === 'stale' || k === 'oldConv';
+  });
   const missingOnes = () => Object.keys(wfLib).filter(n => stateKey(n) === 'missing');
+  const oldConvOnes = () => Object.keys(wfLib).filter(n => stateKey(n) === 'oldConv');
+  // 转换口径版本：先按「未知」画，拿到后再刷一次标签（来源里记的版本比它旧 → 旧版转换）。
+  // 拿不到就一直是 0，这类提示不显示，不影响其它状态
+  (API.comfyConvVersion ? API.comfyConvVersion() : Promise.resolve({ version: 0 }))
+    .then(r => { convVer = +(r && r.version) || 0; })
+    .catch(() => { convVer = 0; })
+    .then(() => {
+      if (!document.body.contains(m)) return;   // 设置框早关了，不用刷
+      paintTop();
+      paintAll();
+    });
   function stateTag(name) {
     const st = stateOf(name);
     return st ? `<span class="${st.cls}" title="${esc(st.title)}">${esc(st.label)}</span>` : '';
@@ -753,7 +794,10 @@ function openSettings() {
     bits.push(names.length ? `库里 ${names.length} 份` : '库里还没有模板');
     if (names.length) {
       if (!listFresh()) {
-        bits.push(comfyAt ? 'ComfyUI 地址变了 · 重新检查' : '点「检查更新」比对 ComfyUI');
+        // 旧版转换不用读清单就能判断：先把这句摆出来，别让它埋在「先点检查更新」后面
+        const oc = oldConvOnes().length;
+        bits.push(oc ? `${oc} 份按老口径转换 · 点「更新」重拉`
+          : (comfyAt ? 'ComfyUI 地址变了 · 重新检查' : '点「检查更新」比对 ComfyUI'));
       } else {
         const miss = missingOnes().length;
         const marks = [];
@@ -844,7 +888,8 @@ function openSettings() {
     wfLib[name] = {
       workflow: res.workflow,
       defaults: pickDef(res.defaults),
-      source: { path, size: hit.size, modified: hit.modified, pulledAt: Date.now(), comfyUrl: url },
+      source: { path, size: hit.size, modified: hit.modified, pulledAt: Date.now(), comfyUrl: url,
+                convVersion: +(res.convVersion || 0) || convVer },
     };
     if (isActive(name)) {
       wfArea.value = res.workflow;
@@ -918,9 +963,14 @@ function openSettings() {
       const missing = Object.keys(wfLib).filter(n => stateKey(n) === 'missing');
       const off = Object.keys(wfLib).filter(n => stateKey(n) === 'edited').length;
       const wait = Object.keys(wfLib).filter(n => stateKey(n) === 'adopted').length;
+      const oldConvN = oldConvOnes().length;
       let msg = stale.length
         ? `检查完了：${stale.length} 份在 ComfyUI 里改过（${stale.slice(0, 3).join('、')}${stale.length > 3 ? ' 等' : ''}），点「更新」拉新版。`
-        : '检查完了：库里的模板都和 ComfyUI 里那份一致。';
+        : (oldConvN ? '检查完了：ComfyUI 里那些文件本身没动。' : '检查完了：库里的模板都和 ComfyUI 里那份一致。');
+      if (oldConvN) {
+        msg += ` 另有 ${oldConvN} 份是按老口径转换的（种子的处理改过，全段同种子 → 只换主段），`
+          + '建议点「更新」重拉一遍：只重跑转换，ComfyUI 里的工作流不用改。';
+      }
       if (wait) msg += ` 有 ${wait} 份是按同名文件认回来源的（标「待确认」），没比对过内容，想要指纹就在行上点 ↻ 拉一次。`;
       if (missing.length) msg += ` 另有 ${missing.length} 份的来源文件已经找不到（改名或删了），要重新同步。`;
       if (off) msg += ` ${off} 份是本地改过的，不受批量更新影响。`;
@@ -1036,7 +1086,12 @@ function openSettings() {
       if (st.phase === 'busy') act = '<button class="wf-act" disabled>…</button>';
       else if (st.phase === 'err') act = `<button class="wf-act retry" data-add="${esc(x.path)}" data-name="${esc(x.name)}" data-mode="${sameFile ? 'update' : 'add'}" title="重试">↻</button>`;
       else if (sameFile && stateOf(x.name) === STATE.latest) act = '<button class="wf-act done" disabled title="已入库，和这份一致">✓</button>';
-      else if (sameFile) act = `<button class="wf-act retry" data-add="${esc(x.path)}" data-name="${esc(x.name)}" data-mode="update" title="ComfyUI 里改过了，点这里拉新版">↻</button>`;
+      else if (sameFile) {
+        const ttl = stateOf(x.name) === STATE.oldConv
+          ? '这份是按老口径转换的，点这里按新口径重拉'
+          : 'ComfyUI 里改过了，点这里拉新版';
+        act = `<button class="wf-act retry" data-add="${esc(x.path)}" data-name="${esc(x.name)}" data-mode="update" title="${ttl}">↻</button>`;
+      }
       else act = `<button class="wf-act" data-add="${esc(x.path)}" data-name="${esc(x.name)}" data-mode="add" title="${ent ? '覆盖同名模板' : '存为模板'}">+</button>`;
       return `<div class="wf-row${sameFile ? ' on' : ''}">
         <i class="wf-ico">▸</i>
@@ -1399,7 +1454,8 @@ function openSettings() {
         const on = isActive(n);
         const hasSrc = !!(wfLib[n].source && wfLib[n].source.path);
         const st = rowStat.get(n) || {};
-        const canUpd = hasSrc && (stateKey(n) === 'stale' || stateKey(n) === 'missing'
+        const canUpd = hasSrc && (stateKey(n) === 'stale' || stateKey(n) === 'oldConv'
+          || stateKey(n) === 'missing'
           || stateKey(n) === 'edited' || stateKey(n) === 'adopted' || st.phase === 'err');
         return `<div class="wf-row${on ? ' on' : ''}">
           <i class="wf-ico">▸</i>

@@ -66,6 +66,9 @@ DEFAULT_SETTINGS = {
         'cfg': 7,
         'sampler': 'dpmpp_2m',
         'scheduler': 'karras',
+        # 种子怎么用：first = 只换主段采样器，后续段（细化 / 放大）保持模板原值，
+        # 和 ComfyUI 里各段独立种子一致；same = 所有段共用一个种子，方便「换个种子整张重来」
+        'seedMode': 'first',
         'negative': STYLE_PRESETS['film']['negative'],
         # 当前生效的工作流模板；下面的 workflows 是模板库（{名字: JSON}），
         # 「自定义出图」可以按名字挑一份，出图时整份替换掉这里的默认模板。

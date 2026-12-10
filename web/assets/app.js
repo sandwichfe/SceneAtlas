@@ -881,7 +881,7 @@ async function renderImages(scene) {
     dl.onclick = () => {
       const a = document.createElement('a');
       a.href = rec.url;
-      a.download = (scene.title || 'scene') + '_' + rec.seed + '.png';
+      a.download = (scene.title || 'scene') + '_' + rec.seed + '.' + (rec.ext || 'png');
       a.click();
     };
     const ref = el('button', 'mini-btn', '设为角色参考图');

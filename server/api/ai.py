@@ -225,6 +225,12 @@ def default_workflow():
     return {'workflow': comfy.DEFAULT_WORKFLOW}
 
 
+@router.get('/api/comfy/convert-version')
+def comfy_convert_version():
+    """当前转换口径版本：模板记的版本比它小时，前端提示重新拉一份。"""
+    return {'version': wf2api.CONVERT_VERSION}
+
+
 @router.get('/api/comfy/workflows')
 async def comfy_workflows(url: str = None, headers: str = None):
     """列出 ComfyUI 里保存的工作流（画布格式的 .json）。"""
@@ -282,4 +288,5 @@ async def comfy_pull_workflow(req: Request):
     text = json.dumps(res['prompt'], ensure_ascii=False, indent=2)
     return {'ok': True, 'workflow': text,
             'nodes': res['nodes'], 'bound': res['bound'], 'defaults': res['defaults'],
+            'convVersion': wf2api.CONVERT_VERSION,
             'warnings': res['warnings'] + _prompt_slot_warnings(text)}

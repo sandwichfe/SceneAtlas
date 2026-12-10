@@ -15,6 +15,35 @@ from ..worker import CANCELED, save_ref
 
 router = APIRouter()
 
+# 按文件头定 Content-Type：库里既有正常的 png，也有早年一律按 .png 存下来的 jpeg
+_MEDIA = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg',
+          'webp': 'image/webp', 'gif': 'image/gif', 'bmp': 'image/bmp'}
+
+
+def _media_type(path):
+    """读 12 个字节认格式，而不是凭扩展名。
+
+    Krea2 那条链末端是 BatchImageSaverCN，出的是 JPEG 却按 .png 返回 image/png，
+    浏览器把 JPG 当 PNG 解码（多数能显示，但另存下来就打不开了）。
+    """
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(16)
+    except OSError:
+        head = b''
+    if head[:3] == b'\xff\xd8\xff':
+        return 'image/jpeg'
+    if head[:8] == b'\x89PNG\r\n\x1a\n':
+        return 'image/png'
+    if head[:4] == b'RIFF' and head[8:12] == b'WEBP':
+        return 'image/webp'
+    if head[:6] in (b'GIF87a', b'GIF89a'):
+        return 'image/gif'
+    if head[:2] == b'BM':
+        return 'image/bmp'
+    ext = os.path.splitext(path)[1].lower().lstrip('.')
+    return _MEDIA.get(ext, 'application/octet-stream')
+
 
 # ---------------- images ----------------
 
@@ -39,7 +68,8 @@ def image_file(iid: str):
     p = os.path.join(db.IMG_DIR, os.path.basename(r['path']))
     if not os.path.exists(p):
         raise HTTPException(404, 'file missing')
-    return FileResponse(p, headers={'Cache-Control': 'no-store'})
+    return FileResponse(p, media_type=_media_type(p),
+                        headers={'Cache-Control': 'no-store'})
 
 
 @router.get('/api/images/{iid}/thumb')
@@ -50,7 +80,8 @@ def image_thumb(iid: str):
     if r['thumb_path']:
         p = os.path.join(db.THUMB_DIR, os.path.basename(r['thumb_path']))
         if os.path.exists(p):
-            return FileResponse(p, headers={'Cache-Control': 'no-store'})
+            return FileResponse(p, media_type=_media_type(p),
+                                headers={'Cache-Control': 'no-store'})
     return image_file(iid)
 
 
@@ -256,9 +287,10 @@ def custom_pending():
 def _custom_opts(raw):
     """自定义出图的覆盖项：宽高 + 工作流 + 那份工作流自带的模型 / 采样参数。
 
-    坏数据直接拒掉，别让 worker 去兜底。宽高统一对齐 64 并钳在 256-2048
-    （SD / SDXL / Flux 都对 64 更友好）；工作流必须是能解析的 JSON，
-    出图时整份替换设置里的模板，模板里的 {{ckpt}} / {{steps}} 等占位符也按这次的参数填。
+    坏数据直接拒掉，别让 worker 去兜底。宽高只对齐 8 的倍数并钳在 256-2048：
+    GPU 侧的潜在空间本来按 8 分块，8 的倍数就是可用值；以前对齐 64 会把模板默认的
+    1088×1928 改成 1088×1920，比例和构图跟着变，等于偷偷改掉了作者定的尺寸。
+    工作流必须是能解析的 JSON，出图时整份替换设置里的模板。
     """
     if not isinstance(raw, dict):
         return {}
@@ -271,7 +303,7 @@ def _custom_opts(raw):
             n = int(val)
         except (TypeError, ValueError):
             raise HTTPException(400, '尺寸必须是整数')
-        out[key] = max(256, min(2048, int(round(n / 64.0)) * 64))
+        out[key] = max(256, min(2048, int(round(n / 8.0)) * 8))
     # 一次出几张：同一份提示词、同一套参数，worker 串着出，种子逐张加一
     cnt = raw.get('count')
     if cnt not in (None, ''):
@@ -295,6 +327,10 @@ def _custom_opts(raw):
         val = raw.get(key)
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()
+    # 种子模式：first = 只换主段（和 ComfyUI 里各段独立种子一致）；same = 全段同种子
+    sm = raw.get('seedMode')
+    if isinstance(sm, str) and sm in ('first', 'same'):
+        out['seedMode'] = sm
     # 只用于回看：模板名（模板库里的 key）与画面比例，出图时不会读到它们，
     # worker 会把它们快照进图片 meta，历史里就能看出「哪份模板、什么比例」
     for key in ('wfName', 'ratio'):
