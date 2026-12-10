@@ -1,0 +1,38 @@
+services:
+  sceneatlas:
+    build:
+      context: ..
+      args:
+        # 国内服务器建议改成镜像站地址，例如：
+        #   BASE_IMAGE=docker.m.daocloud.io/library/python:3.14-slim
+        BASE_IMAGE: ${BASE_IMAGE:-python:3.14-slim}
+        PIP_INDEX: ${PIP_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}
+    image: sceneatlas:latest
+    container_name: sceneatlas
+    restart: unless-stopped
+    ports:
+      # 只想让本机/反代访问就写 "127.0.0.1:8787:8787"
+      - "8787:8787"
+    environment:
+      TZ: Asia/Shanghai
+      # 云端 ComfyUI 如果只支持 TLS1.2，把它打开：
+      # COMFY_ALLOW_TLS12: "1"
+    volumes:
+      # 图片资源（原图 + 缩略图）落盘到 NAS 大容量盘
+      - /vol00/ST4000DM000-1F2168/drawing-workbench-data/images:/app/data/images
+      - /vol00/ST4000DM000-1F2168/drawing-workbench-data/thumbs:/app/data/thumbs
+      # 配置文件、数据库、参考图等留在 compose 同级的 ./data 目录
+      - ./data:/app/data
+    # 让容器内能用 host.docker.internal 指到宿主机（Linux 上必需）
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8787/api/settings',timeout=3)"
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
